@@ -74,6 +74,9 @@ class DeviceServiceImpl implements DeviceService {
   Future<void> addDevices(List<Device> newDevices) async {
     for (final newDevice in newDevices) {
       if (!_currentDevices.any((d) => isEqual(d, newDevice))) {
+        // Covers devices saved with an empty name before the scan fix:
+        // add() upserts by id, so the repaired name is persisted.
+        newDevice.ensureName();
         newDevice.id = await deviceRepository.add(newDevice);
         _currentDevices.add(newDevice);
         diagnosticService.registerDevice(newDevice);
@@ -252,12 +255,13 @@ class DeviceServiceImpl implements DeviceService {
       ),
     );
     if (_logCells.length > 100) {
-      try {
-        logCellRepository.insertBatch(_logCells);
-        _logCells.clear();
-      } catch (e) {
-        debugPrint('Проблема с записью в БД логов измерения');
-      }
+      // Not awaited so the poll loop is not held up by the DB; errors are
+      // caught on the future (a sync try/catch would miss them).
+      final batch = List.of(_logCells);
+      _logCells.clear();
+      logCellRepository.insertBatch(batch).catchError((Object e) {
+        debugPrint('Проблема с записью в БД логов измерения: $e');
+      });
     }
   }
 

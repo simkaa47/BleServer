@@ -40,7 +40,10 @@ class BleScanService implements ScanService {
     subscription = UniversalBle.scanStream.listen((BleDevice bleDevice) {
       final name = bleDevice.name;
       if (name != null && name.contains(kDeviceIdentifier)) {
-        final displayName = name.replaceAll(kDeviceIdentifier, '');
+        final stripped = name.replaceAll(kDeviceIdentifier, '').trim();
+        final displayName = stripped.isNotEmpty
+            ? stripped
+            : Device.fallbackName(bleDevice.deviceId);
         if (!results.any((result) => result.advName == displayName)) {
           final BlueScanResult result = BlueScanResult();
           result.advName = displayName;

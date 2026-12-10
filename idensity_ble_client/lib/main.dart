@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:idensity_ble_client/models/providers/theme_provider.dart';
+import 'package:idensity_ble_client/theme/app_theme.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -33,19 +35,19 @@ void main() {
   FlutterNativeSplash.remove();
 }
 
-class MyApp extends StatelessWidget {
+class MyApp extends ConsumerWidget {
   const MyApp({super.key});
 
-  // This widget is the root of your application.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final themeMode = ref.watch(themeModeProvider);
     return MaterialApp.router(
       scrollBehavior: AppScrollBehavior(),
       routerConfig: _router,
       title: 'Idensity Bluetooth Client',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
-      ),
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
+      themeMode: themeMode,
     );
   }
 }
@@ -63,14 +65,7 @@ final _router = GoRouter(
     ),
 
     ShellRoute(
-      builder: (context, state, child) {
-        final Locale currentLocale = Localizations.localeOf(context);
-        final String currentTitle = _getTitleForName(
-          state.matchedLocation,
-          currentLocale,
-        );
-        return AppShell(title: currentTitle, child: child);
-      },
+      builder: (context, state, child) => AppShell(child: child),
       routes: [
         GoRoute(
           path: Routes.home,
@@ -175,27 +170,3 @@ final _router = GoRouter(
   errorBuilder: (context, state) => const MainPageWidget(),
 );
 
-final Map<String, Map<String, String>> _localizedTitles = {
-  'en': {
-    Routes.home: 'Главная',
-    Routes.measUnits: 'Единицы измерения',
-    Routes.deviceSettings: 'Настройки прибора',
-    Routes.communication: "Устройства",
-    Routes.archive: "История измерений",
-    Routes.diagnostic: "Диагностика",
-  },
-  'ru': {
-    Routes.home: 'Home',
-    Routes.measUnits: 'Meas Units',
-    Routes.deviceSettings: 'Device Settings',
-    Routes.communication: "Diagnostics",
-  },
-};
-
-String _getTitleForName(String name, Locale locale) {
-  final Map<String, String>? titles = _localizedTitles[locale.languageCode];
-  if (titles != null && titles.containsKey(name)) {
-    return titles[name]!;
-  }
-  return 'Приложение';
-}

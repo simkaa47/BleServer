@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:idensity_ble_client/config.dart';
 import 'package:idensity_ble_client/models/adc/adc_frame.dart';
 import 'package:idensity_ble_client/models/connection_settings.dart';
+import 'package:idensity_ble_client/models/connection_type.dart';
 import 'package:idensity_ble_client/models/indication/indication.dart';
 import 'package:idensity_ble_client/models/settings/device_settings.dart';
 import 'package:rxdart/rxdart.dart';
@@ -18,6 +20,26 @@ class Device {
   IndicationData? get indicationData => _indicationData;
   DeviceSettings? get deviceSettings => _deviceSettings;
   String name = "";
+
+  /// Name for a device that advertises exactly [kDeviceIdentifier], so nothing
+  /// is left once the identifier is stripped. The name keys logs, charts and
+  /// device selection, so it must be non-empty and unique: append the address tail.
+  static String fallbackName(String address) {
+    final tail = address.length > 5
+        ? address.substring(address.length - 5)
+        : address;
+    return tail.isEmpty ? kDeviceIdentifier : '$kDeviceIdentifier $tail';
+  }
+
+  /// Replaces an empty [name] with [fallbackName] built from the device address.
+  void ensureName() {
+    if (name.trim().isNotEmpty) return;
+    final address = connectionSettings.connectionType == ConnectionType.bluetooth
+        ? connectionSettings.bluetoothSettings.macAddress
+        : connectionSettings.ethernetSettings.ip;
+    name = fallbackName(address);
+  }
+
   List<int>? spectrum;
   List<int>? oscillogramma;
 

@@ -32,6 +32,13 @@ class ModbusServiceImpl implements ModbusService {
   static const int _singleMeasRegCnt = 8;
   static const int _isCheckedOffset = 156;
 
+  // ADC board holding registers (BDP060301 modbusRTU.c)
+  static const int _adcProcModeReg = 1;
+  static const int _adcSettingsReg = 3; // 3..13: mode .. spectrum peak
+  static const int _adcStartStopReg = 19; // write-only: 0 stop, 1 start
+  static const int _adcDataSendReg = 20;
+  static const int _adcProcCountersFull = 1; // ADC_MOD_PROC_CNTRS_FULL
+
   // ---------------------------------------------------------------------------
   // Read operations
   // ---------------------------------------------------------------------------
@@ -457,26 +464,62 @@ class ModbusServiceImpl implements ModbusService {
   }
 
   @override
-  Future<void> writeAdcBoardSettings(AdcBoardSettings settings, Connection connection) async {
+  Future<void> writeAdcBoardSettings(
+    AdcBoardSettings settings,
+    Connection connection, {
+    bool switchToFullSpectrum = false,
+  }) async {
+    // Same order as IDensityDesktop's "show oscillogram/spectrum" commands:
+    // *CMND,DAT,0 → *CMND,ADC,0 → settings → *CMND,DAT,n → *CMND,ADC,1.
+    // Writing the mode or sync level (regs 3, 4) makes the firmware stop the
+    // ADC (ADC_MOD_CMD_MODE_SET / SYNC_LVL_SET) without starting it again.
     await _writeHoldingRegisters(
       connection: connection,
-      registers: [
-        settings.mode.index,
-        settings.syncLevel,
-        settings.timerSendData,
-        settings.gain,
-        ...settings.updAddress,
-        settings.udpPort,
-        settings.hvSv * 20,
-        settings.peakSpectrumSv,
-      ],
-      startAddr: 3,
+      registers: [0],
+      startAddr: _adcDataSendReg,
     );
     await _writeHoldingRegisters(
       connection: connection,
-      registers: [settings.adcDataSendEnabled ? 1 : 0],
-      startAddr: 20,
+      registers: [0],
+      startAddr: _adcStartStopReg,
     );
+    try {
+      await _writeHoldingRegisters(
+        connection: connection,
+        registers: [
+          settings.mode.index,
+          settings.syncLevel,
+          settings.timerSendData,
+          settings.gain,
+          ...settings.updAddress,
+          settings.udpPort,
+          settings.hvSv * 20,
+          settings.peakSpectrumSv,
+        ],
+        startAddr: _adcSettingsReg,
+      );
+      if (switchToFullSpectrum) {
+        // With the default RAW processing the board streams raw amplitudes
+        // (*AML1); the accumulated spectrum (*AML2) needs CNTRS_FULL.
+        await _writeHoldingRegisters(
+          connection: connection,
+          registers: [_adcProcCountersFull],
+          startAddr: _adcProcModeReg,
+        );
+      }
+    } finally {
+      // Restart even if the settings write failed, so the board is not left stopped.
+      await _writeHoldingRegisters(
+        connection: connection,
+        registers: [settings.adcDataSendEnabled ? 1 : 0],
+        startAddr: _adcDataSendReg,
+      );
+      await _writeHoldingRegisters(
+        connection: connection,
+        registers: [1],
+        startAddr: _adcStartStopReg,
+      );
+    }
   }
 
   @override

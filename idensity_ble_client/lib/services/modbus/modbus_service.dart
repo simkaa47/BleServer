@@ -58,6 +58,13 @@ abstract interface class ModbusService {
   Future<void> writeTemperatureCompensation(GetTemperature settings, Connection connection);
   Future<void> writeLevelLength(double value, Connection connection);
   Future<void> writeRtc(DateTime dt, Connection connection);
-  Future<void> writeAdcBoardSettings(AdcBoardSettings settings, Connection connection);
+  /// Writes the ADC board settings, restarting the board around the write.
+  /// [switchToFullSpectrum] also selects full-spectrum processing; pass it
+  /// only when the mode is being switched to spectrum.
+  Future<void> writeAdcBoardSettings(
+    AdcBoardSettings settings,
+    Connection connection, {
+    bool switchToFullSpectrum = false,
+  });
   Future<void> rebootDevice(Connection connection);
 }

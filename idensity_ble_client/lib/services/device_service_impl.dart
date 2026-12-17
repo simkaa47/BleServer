@@ -9,6 +9,7 @@ import 'package:idensity_ble_client/models/charts/chart_type.dart';
 import 'package:idensity_ble_client/models/connection.dart';
 import 'package:idensity_ble_client/models/connection_type.dart';
 import 'package:idensity_ble_client/models/device.dart';
+import 'package:idensity_ble_client/models/settings/adc_board_mode.dart';
 import 'package:idensity_ble_client/models/settings/adc_board_settings.dart';
 import 'package:idensity_ble_client/models/settings/calibr_curve.dart';
 import 'package:idensity_ble_client/models/settings/analog_output_settings.dart';
@@ -304,9 +305,18 @@ class DeviceServiceImpl implements DeviceService {
 
   @override
   Future<void> writeAdcBoardSettings(AdcBoardSettings settings, Device device) async {
+    // Like the desktop "show spectrum" command, entering spectrum mode also
+    // selects full-spectrum processing. Other edits keep the current one: the
+    // firmware sets its own (CNTRS_RANGE) when a measurement starts.
+    final switchToFullSpectrum = settings.mode == AdcBoardMode.spectrum &&
+        device.deviceSettings?.adcBoardSettings.mode != AdcBoardMode.spectrum;
     _enqueue(device, () async {
       await _connection(device)?.let(
-        (c) => modbusService.writeAdcBoardSettings(settings, c),
+        (c) => modbusService.writeAdcBoardSettings(
+          settings,
+          c,
+          switchToFullSpectrum: switchToFullSpectrum,
+        ),
       );
     });
   }

@@ -3,11 +3,12 @@
 ## Two-level reassembly
 
 BLE GATT MTU ≈ 23 bytes (20 usable payload). A single spectrum frame is up to
-8 × 1034 bytes, so two levels of reassembly are needed:
+8 packets of 1035 bytes (10-byte header, up to 1024 data bytes, `#`), so two
+levels of reassembly are needed:
 
 | Level | Trigger | Result |
 |---|---|---|
-| 1 — BLE chunks | Last byte of accumulated buffer == `0x23` (`#`) | One application packet |
+| 1 — BLE chunks | Last byte == `0x23` (`#`) at full packet size, or in the last packet of a frame | One application packet |
 | 2 — App packets | `packetNum >= count` (header field) | One complete `AdcFrame` |
 
 ## Full chain
@@ -17,8 +18,18 @@ BLE Characteristic (d973f2e3) notification
         │  onValueReceived fires per MTU chunk (~20 bytes)
         ▼
 BleConnection._onSpectrumChunk(List<int> chunk)          [ble_connection.dart]
-  • Accumulate into _bleBuffer
-  • Wait until _bleBuffer.last == 0x23 ('#')
+  • Every packet starts a new notification. A chunk that starts with a
+    header (*AOLV/*AML1/*AML2/*AML3,d,d,) starts a new _bleBuffer; if the
+    previous packet was still incomplete, its chunks were lost and the
+    whole frame is dropped
+  • Chunks with no header in front of them are discarded
+  • Wait until _bleBuffer.last == 0x23 ('#'). '#' is also a data byte, so it
+    ends a packet only at full size (1035 bytes) or in the last packet of a
+    frame (never for *AML2, which is always 8 full packets)
+  • While the spectrum streams, notifications are sometimes repeated or
+    lost (seen with the real device on Windows). A repeat makes the
+    packet 20 bytes longer; with no checksum it cannot be removed reliably,
+    so the data is cut at 1034 bytes
         │
         ▼
 BleConnection._parsePacket(List<int> data)
@@ -26,9 +37,9 @@ BleConnection._parsePacket(List<int> data)
     [0..4]  type tag   *AOLV / *AML1 / *AML2 / *AML3
     [5..7]  count      total packets in this frame
     [8..9]  packetNum  1-based index of this packet
-  Sequence check: packetNum == _nextPacketNum
+  packetNum == 1 → start a new frame (clear _samples)
+  otherwise packetNum != _nextPacketNum → drop the frame
   Sample decode: bytes[10..end-1], 2 or 4 bytes/sample (little-endian)
-  If packetNum == 1 → clear _samples
   Append decoded samples to _samples
   If packetNum >= count → emit AdcFrame, reset state
         │

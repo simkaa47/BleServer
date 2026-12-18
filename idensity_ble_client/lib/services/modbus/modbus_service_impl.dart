@@ -18,10 +18,11 @@ import 'package:idensity_ble_client/models/settings/stand_settings.dart';
 import 'package:idensity_ble_client/models/settings/tcp_settings.dart';
 import 'package:idensity_ble_client/services/modbus/extensions/data_indication_extensions.dart';
 import 'package:idensity_ble_client/services/modbus/extensions/device_settings_extensions.dart';
+import 'package:idensity_ble_client/services/modbus/modbus_rtu.dart';
 import 'package:idensity_ble_client/services/modbus/modbus_service.dart';
 
 class ModbusServiceImpl implements ModbusService {
-  static const int _maxChunkSize = 100;
+  static const int _maxChunkSize = 50;
   static const int _settingsRegisterCount = 560;
   static const int _indicationRegisterCount = 60;
 
@@ -627,10 +628,16 @@ class ModbusServiceImpl implements ModbusService {
     required int count,
     int unitId = 1,
   }) async {
-    final steps = (count + _maxChunkSize - 1) ~/ _maxChunkSize;
-    int start = startAddr;
-    for (var i = 0; i < steps; i++) {
-      final chunkSize = min(_maxChunkSize, count - i * _maxChunkSize);
+    // A Modbus RTU response carries no address and no transaction id, so a
+    // response that comes after its request timed out can be taken for the
+    // answer to the next one. Each chunk is one register shorter than the one
+    // before, which makes the response length unique per register range: a
+    // late response can then only match a request for the same registers.
+    var start = startAddr;
+    var remaining = count;
+    var size = _maxChunkSize;
+    while (remaining > 0) {
+      final chunkSize = min(size, remaining);
       await _readRegisters(
         connection: connection,
         buffer: buffer,
@@ -640,6 +647,8 @@ class ModbusServiceImpl implements ModbusService {
         unitId: unitId,
       );
       start += chunkSize;
+      remaining -= chunkSize;
+      if (size > 1) size--;
     }
   }
 
@@ -657,27 +666,24 @@ class ModbusServiceImpl implements ModbusService {
     final view = ByteData.view(request.buffer);
     view.setUint16(2, startAddr, Endian.big);
     view.setUint16(4, count, Endian.big);
-    final crc = _calculateCrc16(request, 6);
-    view.setUint16(6, crc, Endian.little);
+    view.setUint16(6, modbusCrc16(request, 0, 6), Endian.little);
 
     final response = await connection.readBytes(
       request,
       expectedRespLen: 5 + count * 2,
     );
+    _throwIfException(response, command.code);
     if (response.length != count * 2 + 5) {
       throw Exception('Invalid response length');
     }
     if (response[1] != command.code) {
       throw Exception('Invalid command in response');
     }
+    if (!modbusCrcValid(response, 0, response.length)) {
+      throw Exception('CRC error in response');
+    }
 
-    final byteList = Uint8List.fromList(response);
-    final responseCrc = _calculateCrc16(byteList, response.length - 2);
-    final realCrc =
-        (response[response.length - 1] << 8) | response[response.length - 2];
-    if (realCrc != responseCrc) throw Exception('CRC error in response');
-
-    final byteData = ByteData.sublistView(byteList);
+    final byteData = ByteData.sublistView(Uint8List.fromList(response));
     for (var i = 0; i < count; i++) {
       buffer[startAddr + i] = byteData.getUint16(i * 2 + 3, Endian.big);
     }
@@ -700,33 +706,24 @@ class ModbusServiceImpl implements ModbusService {
     for (var i = 0; i < count; i++) {
       view.setUint16(7 + i * 2, registers[i], Endian.big);
     }
-    final crc = _calculateCrc16(request, 7 + count * 2);
-    view.setUint16(7 + count * 2, crc, Endian.little);
+    view.setUint16(
+      7 + count * 2,
+      modbusCrc16(request, 0, 7 + count * 2),
+      Endian.little,
+    );
 
     final response = await connection.readBytes(request, expectedRespLen: 8);
+    _throwIfException(response, 16);
     if (response.length != 8) throw Exception('Invalid response length');
     if (response[1] != 16) throw Exception('Write error for modbusId=$unitId');
-
-    final byteList = Uint8List.fromList(response);
-    final responseCrc = _calculateCrc16(byteList, response.length - 2);
-    final realCrc =
-        (response[response.length - 1] << 8) | response[response.length - 2];
-    if (realCrc != responseCrc) throw Exception('CRC error in response');
+    if (!modbusCrcValid(response, 0, response.length)) {
+      throw Exception('CRC error in response');
+    }
   }
 
-  int _calculateCrc16(Uint8List data, int length) {
-    int crc = 0xFFFF;
-    const polynomial = 0xA001;
-    for (var i = 0; i < length; i++) {
-      crc ^= data[i];
-      for (var j = 0; j < 8; j++) {
-        if ((crc & 0x0001) != 0) {
-          crc = (crc >> 1) ^ polynomial;
-        } else {
-          crc >>= 1;
-        }
-      }
+  void _throwIfException(List<int> response, int function) {
+    if (response.length == 5 && response[1] == (function | 0x80)) {
+      throw Exception('Modbus exception ${response[2]} (function $function)');
     }
-    return crc;
   }
 }

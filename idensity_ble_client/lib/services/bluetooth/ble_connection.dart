@@ -3,11 +3,12 @@ import 'dart:convert';
 import 'dart:developer';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:idensity_ble_client/models/adc/adc_frame.dart';
 import 'package:idensity_ble_client/models/bluetooth/bluetooth_settings.dart';
 import 'package:idensity_ble_client/models/connection.dart';
 import 'package:idensity_ble_client/models/connection_type.dart';
+import 'package:idensity_ble_client/services/modbus/modbus_rtu.dart';
 import 'package:universal_ble/universal_ble.dart';
 
 class BleConnection implements Connection {
@@ -22,13 +23,26 @@ class BleConnection implements Connection {
   // timeout means no attempt ever completes.
   static const Duration _connectTimeout = Duration(minutes: 1);
 
-  // Windows keeps the MTU at 23, so a 100-register read (205 bytes) arrives in
-  // 11 notifications, which does not always fit into 1 s.
+  // Windows keeps the MTU at 23, so a 50-register read (105 bytes) arrives in
+  // 6 notifications, which does not always fit into 1 s.
   static const Duration _responseTimeout = Duration(seconds: 3);
 
-  // After this many timeouts in a row the link is treated as dead, even though
-  // the platform may still report it connected.
-  static const int _maxConsecutiveTimeouts = 3;
+  // After this many timeouts in a row with nothing received at all, the link
+  // is treated as dead, even though the platform may still report it
+  // connected.
+  static const int _maxSilentTimeouts = 3;
+
+  // While the spectrum streams, the device answers late or loses answers, but
+  // notifications keep coming: the link is alive, and a reconnect (up to a
+  // minute on Windows) would not help. It is dropped only after this many
+  // timeouts in a row, in case only our write path is stuck.
+  static const int _maxBusyTimeouts = 10;
+
+  // A spectrum/oscilloscope packet: 10-byte header, at most 512 samples of
+  // 2 bytes, '#'. Only the last packet of a frame can be shorter.
+  static const int _packetHeaderLen = 10;
+  static const int _fullPacketLen = _packetHeaderLen + 1024 + 1;
+  static const List<String> _packetTags = ['*AOLV', '*AML1', '*AML2', '*AML3'];
 
   // Pause before the next connect after a failure or a forced disconnect.
   // universal_ble 0.21 on Windows cannot cancel a connect attempt, and its
@@ -56,10 +70,11 @@ class BleConnection implements Connection {
   StreamSubscription<List<int>>? _spectrumSub;
   StreamSubscription<bool>? _connectStateSub;
   Completer<List<int>>? _readCompleter;
+  List<int> _request = const [];
   int? _expectedLen;
-  int _receivedLen = 0;
-  List<int> _inputBuf = [];
+  final List<List<int>> _responseChunks = [];
   int _consecutiveTimeouts = 0;
+  DateTime _lastRxAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _nextConnectAllowed = DateTime.fromMillisecondsSinceEpoch(0);
 
   final _spectrumController = StreamController<AdcFrame>.broadcast();
@@ -84,9 +99,9 @@ class BleConnection implements Connection {
       await _connectAndSubscribe();
     }
 
+    _request = request;
     _expectedLen = expectedRespLen;
-    _receivedLen = 0;
-    _inputBuf = [];
+    _responseChunks.clear();
     final completer = _readCompleter = Completer<List<int>>();
     try {
       await _charWrite!.write(request);
@@ -94,13 +109,46 @@ class BleConnection implements Connection {
       _consecutiveTimeouts = 0;
       return response;
     } on TimeoutException {
-      if (++_consecutiveTimeouts >= _maxConsecutiveTimeouts) {
-        await _dropLink('нет ответа на $_consecutiveTimeouts запроса подряд');
+      final silent = DateTime.now().difference(_lastRxAt) >= _responseTimeout;
+      final limit = silent ? _maxSilentTimeouts : _maxBusyTimeouts;
+      if (++_consecutiveTimeouts >= limit) {
+        await _dropLink(
+          'запросов без ответа подряд: $_consecutiveTimeouts'
+          '${silent ? '' : ', хотя нотификации приходят'}',
+        );
       }
       rethrow;
     } finally {
       _readCompleter = null;
     }
+  }
+
+  void _onResponseChunk(List<int> chunk) {
+    _lastRxAt = DateTime.now();
+    final completer = _readCompleter;
+    if (completer == null || completer.isCompleted) return;
+    _responseChunks.add(chunk);
+    final response = _expectedLen == null ? chunk : _extractResponse();
+    if (response != null) completer.complete(response);
+  }
+
+  List<int>? _extractResponse() {
+    final data = [for (final c in _responseChunks) ...c];
+    final response = findModbusResponse(data, _request, _expectedLen!);
+    if (response != null) return response;
+    // While the spectrum streams, a notification sometimes arrives twice in a
+    // row (seen in the spectrum stream with the real device on Windows). The
+    // CRC shows whether the response is whole without the repeat.
+    for (var i = 1; i < _responseChunks.length; i++) {
+      if (!listEquals(_responseChunks[i], _responseChunks[i - 1])) continue;
+      final withoutRepeat = [
+        for (var j = 0; j < _responseChunks.length; j++)
+          if (j != i) ..._responseChunks[j],
+      ];
+      final repaired = findModbusResponse(withoutRepeat, _request, _expectedLen!);
+      if (repaired != null) return repaired;
+    }
+    return null;
   }
 
   Future<void> _connectAndSubscribe() async {
@@ -160,17 +208,11 @@ class BleConnection implements Connection {
     _charRead = await _bleDevice.getCharacteristic(_readCharUuid, service: _serviceUuid, preferCached: false);
     _charSpectrum = await _bleDevice.getCharacteristic(_spectrumCharUuid, service: _serviceUuid, preferCached: false);
 
+    _resetFrame();
     if (_charRead!.notifications.isSupported) {
       await _charRead!.notifications.subscribe();
       _readSub = _charRead!.onValueReceived.listen(
-        (value) {
-          if (_readCompleter == null || _readCompleter!.isCompleted) return;
-          _receivedLen += value.length;
-          _inputBuf.addAll(value);
-          if (_expectedLen == null || _receivedLen >= _expectedLen!) {
-            _readCompleter!.complete(_inputBuf);
-          }
-        },
+        _onResponseChunk,
         onError: (error) {
           if (_readCompleter != null && !_readCompleter!.isCompleted) {
             _readCompleter!.completeError(error);
@@ -187,13 +229,50 @@ class BleConnection implements Connection {
     log('BleConnection: subscribe complete');
   }
 
-  // Level 1: accumulate MTU chunks until terminator '#' (0x23 = 35)
+  // Level 1: accumulate MTU chunks of one packet. Every packet starts a new
+  // notification, so a header in the middle of a packet means the device lost
+  // the rest of it.
   void _onSpectrumChunk(List<int> chunk) {
-    debugPrint('Нотификация от х-ки спектра - $chunk');
-    _bleBuffer.addAll(chunk);
-    if (_bleBuffer.last != 35) return;
+    _lastRxAt = DateTime.now();
+    if (_isPacketStart(chunk)) {
+      if (_bleBuffer.isNotEmpty) _resetFrame();
+      _bleBuffer.addAll(chunk);
+    } else if (_bleBuffer.isNotEmpty) {
+      _bleBuffer.addAll(chunk);
+    } else {
+      return; // the header of this packet was lost
+    }
+    if (_bleBuffer.last != 0x23 || !_mayEndHere()) return;
     _parsePacket(List.unmodifiable(_bleBuffer));
     _bleBuffer.clear();
+  }
+
+  static bool _isPacketStart(List<int> chunk) {
+    if (chunk.length < _packetHeaderLen) return false;
+    bool isDigit(int b) => b >= 0x30 && b <= 0x39;
+    return _packetTags.contains(String.fromCharCodes(chunk, 0, 5)) &&
+        chunk[5] == 0x2C &&
+        isDigit(chunk[6]) &&
+        chunk[7] == 0x2C &&
+        isDigit(chunk[8]) &&
+        chunk[9] == 0x2C;
+  }
+
+  // '#' (0x23) is also a valid data byte. Only a full-size packet, or the last
+  // packet of a frame, can end on it. *AML2 (4096 channels) is always 8 full
+  // packets.
+  bool _mayEndHere() {
+    if (_bleBuffer.length >= _fullPacketLen) return true;
+    if (String.fromCharCodes(_bleBuffer, 0, 5) == '*AML2') return false;
+    final count = _bleBuffer[6] - 0x30;
+    final packetNum = _bleBuffer[8] - 0x30;
+    return packetNum >= count;
+  }
+
+  void _resetFrame() {
+    _bleBuffer.clear();
+    _samples.clear();
+    _nextPacketNum = 1;
   }
 
   // Level 2: parse one complete application packet, assemble multi-packet frame
@@ -207,8 +286,15 @@ class BleConnection implements Connection {
     final count = int.tryParse(meta[1].trim());
     final packetNum = int.tryParse(meta[2].trim().replaceAll(RegExp(r'\D'), ''));
     if (count == null || packetNum == null) return;
+    // The device sends "*AML1,0,1,#" (no samples) between frames; it must not
+    // break the frame being collected or produce an empty one.
+    if (count == 0) return;
 
-    if (packetNum != _nextPacketNum) {
+    // Packet 1 always starts a new frame, so a frame that broke off does not
+    // take the next one down with it.
+    if (packetNum == 1) {
+      _samples.clear();
+    } else if (packetNum != _nextPacketNum) {
       _nextPacketNum = 1;
       _samples.clear();
       return;
@@ -239,8 +325,6 @@ class BleConnection implements Connection {
       default:
         return;
     }
-
-    if (packetNum == 1) _samples.clear();
 
     for (var i = 10 + bytesPerSample - 1; i < dataEnd; i += bytesPerSample) {
       var sample = 0;

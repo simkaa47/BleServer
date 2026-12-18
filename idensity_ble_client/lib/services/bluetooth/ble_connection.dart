@@ -16,6 +16,12 @@ class BleConnection implements Connection {
   static const String _readCharUuid   = 'd973f2e1-b19e-11e2-9e96-0800200c9a66';
   static const String _spectrumCharUuid = 'd973f2e3-b19e-11e2-9e96-0800200c9a66';
 
+  // On Windows connect includes uncached discovery of every service and
+  // characteristic, which often takes longer than 5 s. A timed-out attempt is
+  // not cancelled natively, and the poll loop retries at once, so a short
+  // timeout means no attempt ever completes.
+  static const Duration _connectTimeout = Duration(minutes: 1);
+
   BleConnection(BluetoothSettings settings)
       : _bleDevice = BleDevice(
           deviceId: settings.macAddress,
@@ -96,7 +102,7 @@ class BleConnection implements Connection {
       log('BleConnection._connectAndSubscribe: pre-disconnect failed ($e)', name: 'BleConnection');
     }
 
-    await UniversalBle.connect(_bleDevice.deviceId, timeout: const Duration(seconds: 5));
+    await UniversalBle.connect(_bleDevice.deviceId, timeout: _connectTimeout);
     if (!Platform.isLinux) {
       final mtu = await _bleDevice.requestMtu(256);
       debugPrint('MTU = $mtu bytes');

@@ -22,6 +22,22 @@ class BleConnection implements Connection {
   // timeout means no attempt ever completes.
   static const Duration _connectTimeout = Duration(minutes: 1);
 
+  // Windows keeps the MTU at 23, so a 100-register read (205 bytes) arrives in
+  // 11 notifications, which does not always fit into 1 s.
+  static const Duration _responseTimeout = Duration(seconds: 3);
+
+  // After this many timeouts in a row the link is treated as dead, even though
+  // the platform may still report it connected.
+  static const int _maxConsecutiveTimeouts = 3;
+
+  // Pause before the next connect after a failure or a forced disconnect.
+  // universal_ble 0.21 on Windows cannot cancel a connect attempt, and its
+  // disconnect reports "disconnected" asynchronously: a connect started right
+  // after it takes that stale event as its own failure while the native
+  // attempt goes on. Overlapping attempts make Windows deny the service
+  // (AccessDenied), and the device then connects without it.
+  static const Duration _reconnectDelay = Duration(seconds: 3);
+
   BleConnection(BluetoothSettings settings)
       : _bleDevice = BleDevice(
           deviceId: settings.macAddress,
@@ -43,6 +59,8 @@ class BleConnection implements Connection {
   int? _expectedLen;
   int _receivedLen = 0;
   List<int> _inputBuf = [];
+  int _consecutiveTimeouts = 0;
+  DateTime _nextConnectAllowed = DateTime.fromMillisecondsSinceEpoch(0);
 
   final _spectrumController = StreamController<AdcFrame>.broadcast();
 
@@ -61,54 +79,82 @@ class BleConnection implements Connection {
 
   @override
   Future<List<int>> readBytes(List<int> request, {int? expectedRespLen}) async {
-    _expectedLen = expectedRespLen;
-    _receivedLen = 0;
-
     final state = await _bleDevice.connectionState;
     if (state != BleConnectionState.connected || _charWrite == null || _charRead == null) {
       await _connectAndSubscribe();
     }
 
-    _readCompleter = Completer<List<int>>();
+    _expectedLen = expectedRespLen;
+    _receivedLen = 0;
     _inputBuf = [];
+    final completer = _readCompleter = Completer<List<int>>();
     try {
       await _charWrite!.write(request);
-      return await _readCompleter!.future.timeout(const Duration(milliseconds: 1000));
+      final response = await completer.future.timeout(_responseTimeout);
+      _consecutiveTimeouts = 0;
+      return response;
     } on TimeoutException {
-      _readCompleter = null;
+      if (++_consecutiveTimeouts >= _maxConsecutiveTimeouts) {
+        await _dropLink('нет ответа на $_consecutiveTimeouts запроса подряд');
+      }
       rethrow;
-    } catch (e) {
+    } finally {
       _readCompleter = null;
-      rethrow;
     }
   }
 
   Future<void> _connectAndSubscribe() async {
+    final wait = _nextConnectAllowed.difference(DateTime.now());
+    if (wait > Duration.zero) await Future.delayed(wait);
+
+    await _clearSubscriptions();
+    try {
+      // A link that is already up (e.g. an earlier attempt finished late) is
+      // reused: disconnecting it first is what produced the stale event.
+      if (await _bleDevice.connectionState != BleConnectionState.connected) {
+        await UniversalBle.connect(_bleDevice.deviceId, timeout: _connectTimeout);
+      }
+      await _subscribe();
+    } catch (e) {
+      // Includes our service missing after an AccessDenied: only a fresh
+      // connection brings it back.
+      await _dropLink('подключение не удалось: $e');
+      rethrow;
+    }
+  }
+
+  /// Tears the link down and holds off the next connect for [_reconnectDelay].
+  Future<void> _dropLink(String reason) async {
+    debugPrint('BLE ${_bleDevice.deviceId}: разрыв соединения ($reason)');
+    _consecutiveTimeouts = 0;
+    await _clearSubscriptions();
+    try {
+      await _bleDevice.disconnect();
+    } catch (e) {
+      log('BleConnection._dropLink: disconnect failed ($e)', name: 'BleConnection');
+    }
+    _nextConnectAllowed = DateTime.now().add(_reconnectDelay);
+  }
+
+  Future<void> _clearSubscriptions() async {
     await Future.wait([
       _charRead?.unsubscribe().catchError((_) {}) ?? Future.value(),
       _charSpectrum?.unsubscribe().catchError((_) {}) ?? Future.value(),
       _readSub?.cancel() ?? Future.value(),
       _spectrumSub?.cancel() ?? Future.value(),
     ]);
+    _readSub = null;
+    _spectrumSub = null;
     _charWrite = null;
     _charRead = null;
     _charSpectrum = null;
+  }
 
-    try {
-      if (await _bleDevice.connectionState == BleConnectionState.connected) {
-        await _bleDevice.disconnect();
-      }
-    } catch (e) {
-      log('BleConnection._connectAndSubscribe: pre-disconnect failed ($e)', name: 'BleConnection');
-    }
-
-    await UniversalBle.connect(_bleDevice.deviceId, timeout: _connectTimeout);
+  Future<void> _subscribe() async {
     if (!Platform.isLinux) {
       final mtu = await _bleDevice.requestMtu(256);
       debugPrint('MTU = $mtu bytes');
     }
-
-    await _readSub?.cancel();
 
     _charWrite = await _bleDevice.getCharacteristic(_writeCharUuid, service: _serviceUuid, preferCached: false);
     _charRead = await _bleDevice.getCharacteristic(_readCharUuid, service: _serviceUuid, preferCached: false);

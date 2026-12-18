@@ -33,25 +33,24 @@ dependencies:
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
-  cupertino_icons: ^1.0.8  
+  cupertino_icons: ^2.0.0
   flutter_riverpod: ^2.6.1 
   auto_size_text: ^3.0.0  
-  intl: ^0.20.2  
-  path_provider: ^2.1.5
+  intl: ^0.20.3
+  path_provider: ^2.1.7
   rxdart: ^0.28.0
-  go_router: ^16.2.0    
-  universal_ble:
-    git:
-      url: https://github.com/Navideck/universal_ble
-      ref: main  
+  go_router: ^18.2.1
+  universal_ble: ^3.5.1
   flutter_colorpicker: ^1.1.0
-  syncfusion_flutter_charts: ^32.1.19
-  drift: ^2.30.0
-  permission_handler: ^11.4.0
-  share_plus: ^10.1.4
-  file_picker: ^8.1.7
-  drift_flutter: ^0.2.8
-  flutter_native_splash: ^2.4.4
+  # Pinned: from 35.1.46 the package depends on material_ui, and its
+  # LoadingIndicator clashes with material_ui 1.14's one, so the build fails.
+  syncfusion_flutter_charts: 35.1.43
+  drift: ^2.36.0
+  permission_handler: ^13.1.1
+  share_plus: ^13.3.1
+  file_picker: ^13.6.3
+  drift_flutter: ^0.3.1
+  flutter_native_splash: ^2.4.8
   path: ^1.9.1
 
 
@@ -59,9 +58,9 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
 
-  flutter_lints: ^5.0.0
-  drift_dev: ^2.30.0
-  build_runner: ^2.10.4
+  flutter_lints: ^6.0.0
+  drift_dev: ^2.36.0
+  build_runner: ^2.17.2
   flutter_launcher_icons: ^0.14.3
 
 flutter_launcher_icons:

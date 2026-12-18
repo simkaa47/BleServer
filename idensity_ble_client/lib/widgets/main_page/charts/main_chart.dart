@@ -252,7 +252,7 @@ class _MainChartState extends ConsumerState<ConsumerStatefulWidget> {
     return axes;
   }
 
-  _updateMeasUnits() {
+  void _updateMeasUnits() {
     final state = ref.read(chartInitProvider).value;
     if (state == null) return;
 
@@ -274,7 +274,7 @@ class _MainChartState extends ConsumerState<ConsumerStatefulWidget> {
     });
   }
 
-  _addData(Device device) {
+  void _addData(Device device) {
     if (_settings == null) return;
     final state = ref.read(chartInitProvider).value;
     if (state == null) return;

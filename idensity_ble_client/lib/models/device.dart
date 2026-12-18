@@ -82,7 +82,7 @@ class Device {
     }
   }
 
-  dispose() {
+  void dispose() {
     _indicationDataController.close();
     _deviceSettingsController.close();
     _adcFrameController.close();

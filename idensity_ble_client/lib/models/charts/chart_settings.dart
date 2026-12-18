@@ -23,7 +23,7 @@ class ChartSettings {
         deviceName: "",
       );
 
-  static getColorFromString(
+  static Color getColorFromString(
     String hexColor, {
     Color defaultColor = Colors.transparent,
   }) {

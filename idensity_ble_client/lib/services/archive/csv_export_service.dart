@@ -24,22 +24,28 @@ class CsvExportService {
     final content = _buildCsv(lines);
 
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-      final path = await FilePicker.platform.saveFile(
+      // file_picker writes the bytes itself and returns the saved file's Uri.
+      const extensions = ['csv'];
+      final uri = await FilePicker.saveFile(
         dialogTitle: 'Сохранить тренд',
         fileName: fileName,
-        type: FileType.custom,
-        allowedExtensions: ['csv'],
+        bytes: utf8.encode(content),
+        mimeType: 'text/csv',
+        windowsOptions: const WindowsOptions(saveExtensions: extensions),
+        linuxOptions: const LinuxOptions(saveExtensions: extensions),
+        darwinOptions: const DarwinOptions(saveExtensions: extensions),
       );
-      if (path == null) return null;
-      await File(path).writeAsString(content, encoding: utf8);
-      return path;
+      if (uri == null) return null;
+      return uri.scheme == 'file' ? uri.toFilePath() : uri.toString();
     } else {
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/$fileName');
       await file.writeAsString(content);
-      await Share.shareXFiles(
-        [XFile(file.path, mimeType: 'text/csv')],
-        subject: fileName,
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path, mimeType: 'text/csv')],
+          subject: fileName,
+        ),
       );
       return null;
     }

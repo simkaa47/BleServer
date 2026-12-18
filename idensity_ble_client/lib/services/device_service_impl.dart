@@ -103,7 +103,7 @@ class DeviceServiceImpl implements DeviceService {
     diagnosticService.unregisterDevice(device);
     await _spectrumSubscriptions.remove(device)?.cancel();
     await _connections.remove(device)?.dispose();
-    await device.dispose();
+    device.dispose();
     _devicesController.add(List.from(_currentDevices));
     debugPrint(
       'Устройство удалено: ${device.name}. Текущих устройств: ${_currentDevices.length}',
@@ -284,8 +284,12 @@ class DeviceServiceImpl implements DeviceService {
                 second.connectionSettings.connectionType &&
             (first.connectionSettings.connectionType ==
                     ConnectionType.bluetooth &&
-                first.connectionSettings.bluetoothSettings.macAddress ==
-                    second.connectionSettings.bluetoothSettings.macAddress) ||
+                // universal_ble 3 reports lower-case IDs; devices saved on
+                // Android before that have upper-case MACs.
+                first.connectionSettings.bluetoothSettings.macAddress
+                        .toLowerCase() ==
+                    second.connectionSettings.bluetoothSettings.macAddress
+                        .toLowerCase()) ||
         (first.connectionSettings.connectionType == ConnectionType.ethernet &&
             first.connectionSettings.ethernetSettings.ip ==
                 second.connectionSettings.ethernetSettings.ip);

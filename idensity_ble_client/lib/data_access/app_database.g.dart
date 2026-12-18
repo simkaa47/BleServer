@@ -1995,8 +1995,12 @@ class $$DataLogCellsTableTableManager
                   p0
                       .map(
                         (e) => (
-                          e.readTable(table),
-                          BaseReferences(db, table, e),
+                          e.readTable<$DataLogCellsTable, DataLogCell>(table),
+                          BaseReferences<
+                            _$AppDatabase,
+                            $DataLogCellsTable,
+                            DataLogCell
+                          >(db, table, e),
                         ),
                       )
                       .toList(),
@@ -2239,8 +2243,12 @@ class $$MeasUnitRowsTableTableManager
                   p0
                       .map(
                         (e) => (
-                          e.readTable(table),
-                          BaseReferences(db, table, e),
+                          e.readTable<$MeasUnitRowsTable, MeasUnitRow>(table),
+                          BaseReferences<
+                            _$AppDatabase,
+                            $MeasUnitRowsTable,
+                            MeasUnitRow
+                          >(db, table, e),
                         ),
                       )
                       .toList(),
@@ -2444,8 +2452,12 @@ class $$DeviceRowsTableTableManager
                   p0
                       .map(
                         (e) => (
-                          e.readTable(table),
-                          BaseReferences(db, table, e),
+                          e.readTable<$DeviceRowsTable, DeviceRow>(table),
+                          BaseReferences<
+                            _$AppDatabase,
+                            $DeviceRowsTable,
+                            DeviceRow
+                          >(db, table, e),
                         ),
                       )
                       .toList(),
@@ -2612,8 +2624,14 @@ class $$CommonSettingsTableTableManager
                   p0
                       .map(
                         (e) => (
-                          e.readTable(table),
-                          BaseReferences(db, table, e),
+                          e.readTable<$CommonSettingsTable, CommonSetting>(
+                            table,
+                          ),
+                          BaseReferences<
+                            _$AppDatabase,
+                            $CommonSettingsTable,
+                            CommonSetting
+                          >(db, table, e),
                         ),
                       )
                       .toList(),
@@ -2830,8 +2848,15 @@ class $$ChartSettingTableRowsTableTableManager
                   p0
                       .map(
                         (e) => (
-                          e.readTable(table),
-                          BaseReferences(db, table, e),
+                          e.readTable<
+                            $ChartSettingTableRowsTable,
+                            ChartSettingTableRow
+                          >(table),
+                          BaseReferences<
+                            _$AppDatabase,
+                            $ChartSettingTableRowsTable,
+                            ChartSettingTableRow
+                          >(db, table, e),
                         ),
                       )
                       .toList(),

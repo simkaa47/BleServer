@@ -284,8 +284,8 @@ class DeviceServiceImpl implements DeviceService {
                 second.connectionSettings.connectionType &&
             (first.connectionSettings.connectionType ==
                     ConnectionType.bluetooth &&
-                // universal_ble 3 reports lower-case IDs; devices saved on
-                // Android before that have upper-case MACs.
+                // MAC case differs by platform (Android: upper) and
+                // universal_ble version (3.x: always lower).
                 first.connectionSettings.bluetoothSettings.macAddress
                         .toLowerCase() ==
                     second.connectionSettings.bluetoothSettings.macAddress

@@ -40,7 +40,13 @@ dependencies:
   path_provider: ^2.1.7
   rxdart: ^0.28.0
   go_router: ^18.2.1
-  universal_ble: ^3.5.1
+  # Pinned to the last version known to work (0.21.1). With 3.5.x Windows
+  # connects fail with "Previous connection to the device is still closing";
+  # moving to 3.x needs BleConnection reworked and tested on a device.
+  universal_ble:
+    git:
+      url: https://github.com/Navideck/universal_ble
+      ref: af873b315352787a5490d4f3ddaa1da1056abf59
   flutter_colorpicker: ^1.1.0
   # Pinned: from 35.1.46 the package depends on material_ui, and its
   # LoadingIndicator clashes with material_ui 1.14's one, so the build fails.

@@ -74,6 +74,7 @@ class BleConnection implements Connection {
   int? _expectedLen;
   final List<List<int>> _responseChunks = [];
   int _consecutiveTimeouts = 0;
+  int _spectrumBytes = 0; // running total, for the timeout message
   DateTime _lastRxAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _nextConnectAllowed = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -102,6 +103,7 @@ class BleConnection implements Connection {
     _request = request;
     _expectedLen = expectedRespLen;
     _responseChunks.clear();
+    final spectrumBytesBefore = _spectrumBytes;
     final completer = _readCompleter = Completer<List<int>>();
     try {
       await _charWrite!.write(request);
@@ -109,6 +111,13 @@ class BleConnection implements Connection {
       _consecutiveTimeouts = 0;
       return response;
     } on TimeoutException {
+      final received = _responseChunks.fold(0, (sum, c) => sum + c.length);
+      final error = TimeoutException(
+        'пришло $received из ${expectedRespLen ?? '?'} байт ответа '
+        '(нотификаций: ${_responseChunks.length}), '
+        'байт спектра за это время: ${_spectrumBytes - spectrumBytesBefore}',
+        _responseTimeout,
+      );
       final silent = DateTime.now().difference(_lastRxAt) >= _responseTimeout;
       final limit = silent ? _maxSilentTimeouts : _maxBusyTimeouts;
       if (++_consecutiveTimeouts >= limit) {
@@ -117,7 +126,7 @@ class BleConnection implements Connection {
           '${silent ? '' : ', хотя нотификации приходят'}',
         );
       }
-      rethrow;
+      throw error;
     } finally {
       _readCompleter = null;
     }
@@ -234,6 +243,7 @@ class BleConnection implements Connection {
   // the rest of it.
   void _onSpectrumChunk(List<int> chunk) {
     _lastRxAt = DateTime.now();
+    _spectrumBytes += chunk.length;
     if (_isPacketStart(chunk)) {
       if (_bleBuffer.isNotEmpty) _resetFrame();
       _bleBuffer.addAll(chunk);

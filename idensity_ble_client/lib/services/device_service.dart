@@ -18,6 +18,13 @@ abstract interface class DeviceService {
   Future<void> addDevices(List<Device> newDevices);
   Future<void> removeDevice(Device device);
 
+  /// Debug pause of the poll loop (e.g. to check the spectrum on its own):
+  /// connections and notification subscriptions are kept and queued writes
+  /// still run, but no registers are read. Not saved across restarts.
+  bool get isPollingPaused;
+  Stream<bool> get pollingPausedStream;
+  void setPollingPaused(bool paused);
+
   Future<void> writeDeviceType(int type, Device device);
   Future<void> writeLevelLength(double value, Device device);
   Future<void> writeRtc(DateTime dt, Device device);

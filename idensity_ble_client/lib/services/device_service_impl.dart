@@ -58,6 +58,21 @@ class DeviceServiceImpl implements DeviceService {
   @override
   List<Device> get devices => List.unmodifiable(_currentDevices);
 
+  final BehaviorSubject<bool> _pollingPaused = BehaviorSubject.seeded(false);
+
+  @override
+  bool get isPollingPaused => _pollingPaused.value;
+
+  @override
+  Stream<bool> get pollingPausedStream => _pollingPaused.stream;
+
+  @override
+  void setPollingPaused(bool paused) {
+    if (paused == _pollingPaused.value) return;
+    _pollingPaused.add(paused);
+    debugPrint(paused ? 'Опрос Modbus приостановлен' : 'Опрос Modbus возобновлён');
+  }
+
   @override
   Future<void> init() async {
     await _deleteOldLogs();
@@ -118,7 +133,11 @@ class DeviceServiceImpl implements DeviceService {
         final connection = _connections[device];
         if (connection == null) continue;
         try {
-          if (device.shouldReadIndication) {
+          if (isPollingPaused) {
+            // The connection is made by the first request, so with no
+            // requests it has to be kept up here.
+            await connection.ensureConnected();
+          } else if (device.shouldReadIndication) {
             final newIndicationData = await modbusService.getIndicationData(
               connection,
             );
@@ -131,7 +150,7 @@ class DeviceServiceImpl implements DeviceService {
             _updateController.add(device);
             debugPrint('Обновлены данные для ${device.name}');
           }
-          if (device.shouldReadSettings) {
+          if (!isPollingPaused && device.shouldReadSettings) {
             final newSettings = await modbusService.getDeviceSettings(
               connection,
             );
@@ -149,6 +168,9 @@ class DeviceServiceImpl implements DeviceService {
 
       if (devicesToUpdate.isEmpty) {
         await Future.delayed(const Duration(seconds: 1));
+      } else if (isPollingPaused) {
+        // Only the link is checked: no need to ask the platform 20 times a second
+        await Future.delayed(const Duration(milliseconds: 500));
       } else {
         await Future.delayed(const Duration(milliseconds: 50));
       }
@@ -271,6 +293,7 @@ class DeviceServiceImpl implements DeviceService {
     _logCleanupTimer?.cancel();
     _updateController.close();
     _devicesController.close();
+    _pollingPaused.close();
     for (final device in _currentDevices) {
       device.dispose();
     }

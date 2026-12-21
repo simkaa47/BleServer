@@ -94,11 +94,16 @@ class BleConnection implements Connection {
   Stream<AdcFrame> get spectrumStream => _spectrumController.stream;
 
   @override
-  Future<List<int>> readBytes(List<int> request, {int? expectedRespLen}) async {
+  Future<void> ensureConnected() async {
     final state = await _bleDevice.connectionState;
     if (state != BleConnectionState.connected || _charWrite == null || _charRead == null) {
       await _connectAndSubscribe();
     }
+  }
+
+  @override
+  Future<List<int>> readBytes(List<int> request, {int? expectedRespLen}) async {
+    await ensureConnected();
 
     _request = request;
     _expectedLen = expectedRespLen;

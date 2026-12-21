@@ -15,6 +15,14 @@ class EthernetConnection implements Connection {
   Stream<AdcFrame> get spectrumStream => const Stream.empty(); // TODO: UDP server
 
   @override
+  Future<void> ensureConnected() {
+    // TODO: implement TCP/IP Modbus transport
+    throw UnimplementedError(
+      'Ethernet connection not yet implemented (${_settings.ip})',
+    );
+  }
+
+  @override
   Future<List<int>> readBytes(List<int> request, {int? expectedRespLen}) {
     // TODO: implement TCP/IP Modbus transport
     throw UnimplementedError(

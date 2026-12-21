@@ -57,9 +57,36 @@ class SpectrumMainWidget extends ConsumerWidget {
     );
   }
 
+  // Debug switch: the spectrum on its own, without Modbus requests in between
+  Widget _pollingToggle(DeviceService service) {
+    return StreamBuilder<bool>(
+      stream: service.pollingPausedStream,
+      initialData: service.isPollingPaused,
+      builder: (context, snapshot) {
+        final paused = snapshot.data ?? false;
+        return IconButton(
+          tooltip: paused
+              ? 'Возобновить опрос Modbus'
+              : 'Приостановить опрос Modbus (соединение и спектр остаются)',
+          icon: Icon(paused ? Icons.play_arrow : Icons.pause),
+          onPressed: () => service.setPollingPaused(!paused),
+        );
+      },
+    );
+  }
+
   Widget _onData(Device? device, DeviceService service) {
     return Scaffold(
-      appBar: AppBar(title: const Text("Спектр")),
+      appBar: AppBar(
+        title: StreamBuilder<bool>(
+          stream: service.pollingPausedStream,
+          initialData: service.isPollingPaused,
+          builder: (context, snapshot) => Text(
+            snapshot.data == true ? 'Спектр (опрос Modbus на паузе)' : 'Спектр',
+          ),
+        ),
+        actions: [_pollingToggle(service)],
+      ),
       body: OrientationBuilder(
         builder: (context, orientation) {
           final chart = _chartPanel(device);

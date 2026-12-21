@@ -52,6 +52,10 @@ class BleConnection implements Connection {
   // (AccessDenied), and the device then connects without it.
   static const Duration _reconnectDelay = Duration(seconds: 3);
 
+  // How the spectrum streams is printed this often while subscribed. Timeout
+  // messages show it too, but there are none while Modbus polling is paused.
+  static const Duration _statsPeriod = Duration(seconds: 5);
+
   BleConnection(BluetoothSettings settings)
       : _bleDevice = BleDevice(
           deviceId: settings.macAddress,
@@ -75,6 +79,15 @@ class BleConnection implements Connection {
   final List<List<int>> _responseChunks = [];
   int _consecutiveTimeouts = 0;
   int _spectrumBytes = 0; // running total, for the timeout message
+
+  // Spectrum statistics for the current _statsPeriod
+  Timer? _statsTimer;
+  int _statNotifications = 0;
+  int _statBytes = 0;
+  int _statPackets = 0;
+  int _statFrames = 0;
+  int _statBrokenPackets = 0;
+  bool _skippingChunks = false; // inside a packet whose header was lost
   DateTime _lastRxAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _nextConnectAllowed = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -199,6 +212,8 @@ class BleConnection implements Connection {
   }
 
   Future<void> _clearSubscriptions() async {
+    _statsTimer?.cancel();
+    _statsTimer = null;
     await Future.wait([
       _charRead?.unsubscribe().catchError((_) {}) ?? Future.value(),
       _charSpectrum?.unsubscribe().catchError((_) {}) ?? Future.value(),
@@ -238,6 +253,8 @@ class BleConnection implements Connection {
     if (_charSpectrum!.notifications.isSupported) {
       await _charSpectrum!.notifications.subscribe();
       _spectrumSub = _charSpectrum!.onValueReceived.listen(_onSpectrumChunk);
+      _resetStats();
+      _statsTimer = Timer.periodic(_statsPeriod, (_) => _printStats());
     }
 
     log('BleConnection: subscribe complete');
@@ -249,13 +266,22 @@ class BleConnection implements Connection {
   void _onSpectrumChunk(List<int> chunk) {
     _lastRxAt = DateTime.now();
     _spectrumBytes += chunk.length;
+    _statNotifications++;
+    _statBytes += chunk.length;
     if (_isPacketStart(chunk)) {
-      if (_bleBuffer.isNotEmpty) _resetFrame();
+      _skippingChunks = false;
+      if (_bleBuffer.isNotEmpty) {
+        _statBrokenPackets++;
+        _resetFrame();
+      }
       _bleBuffer.addAll(chunk);
     } else if (_bleBuffer.isNotEmpty) {
       _bleBuffer.addAll(chunk);
     } else {
-      return; // the header of this packet was lost
+      // The header of this packet was lost: count the packet once
+      if (!_skippingChunks) _statBrokenPackets++;
+      _skippingChunks = true;
+      return;
     }
     if (_bleBuffer.last != 0x23 || !_mayEndHere()) return;
     _parsePacket(List.unmodifiable(_bleBuffer));
@@ -285,6 +311,7 @@ class BleConnection implements Connection {
   }
 
   void _resetFrame() {
+    _skippingChunks = false;
     _bleBuffer.clear();
     _samples.clear();
     _nextPacketNum = 1;
@@ -304,6 +331,7 @@ class BleConnection implements Connection {
     // The device sends "*AML1,0,1,#" (no samples) between frames; it must not
     // break the frame being collected or produce an empty one.
     if (count == 0) return;
+    _statPackets++;
 
     // Packet 1 always starts a new frame, so a frame that broke off does not
     // take the next one down with it.
@@ -351,12 +379,31 @@ class BleConnection implements Connection {
 
     if (packetNum >= count) {
       _spectrumController.add(AdcFrame(type: type, samples: List.from(_samples)));
+      _statFrames++;
       _samples.clear();
     }
   }
 
+  void _printStats() {
+    debugPrint(
+      'Спектр за ${_statsPeriod.inSeconds} с: $_statBytes байт '
+      '(нотификаций: $_statNotifications), пакетов целых: $_statPackets, '
+      'оборванных: $_statBrokenPackets, кадров: $_statFrames',
+    );
+    _resetStats();
+  }
+
+  void _resetStats() {
+    _statNotifications = 0;
+    _statBytes = 0;
+    _statPackets = 0;
+    _statFrames = 0;
+    _statBrokenPackets = 0;
+  }
+
   @override
   Future<void> dispose() async {
+    _statsTimer?.cancel();
     try {
       await _charRead?.unsubscribe();
     } catch (e) {

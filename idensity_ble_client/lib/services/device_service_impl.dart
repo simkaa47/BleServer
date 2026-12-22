@@ -189,94 +189,36 @@ class DeviceServiceImpl implements DeviceService {
 
   Future<void> _log(Device device) async {
     final dt = DateTime.now();
-    _logCells.add(
-      DataLogCellsCompanion.insert(
-        deviceName: device.name,
-        chartType: ChartType.counter.index,
-        dt: dt,
-        value: device.indicationData?.counters ?? 0,
-      ),
-    );
-    _logCells.add(
-      DataLogCellsCompanion.insert(
-        deviceName: device.name,
-        chartType: ChartType.currentValue0.index,
-        dt: dt,
-        value: device.indicationData?.measResults[0].currentValue ?? 0,
-      ),
-    );
-    _logCells.add(
-      DataLogCellsCompanion.insert(
-        deviceName: device.name,
-        chartType: ChartType.averageValue0.index,
-        dt: dt,
-        value: device.indicationData?.measResults[0].averageValue ?? 0,
-      ),
-    );
-    _logCells.add(
-      DataLogCellsCompanion.insert(
-        deviceName: device.name,
-        chartType: ChartType.currentValue1.index,
-        dt: dt,
-        value: device.indicationData?.measResults[1].currentValue ?? 0,
-      ),
-    );
-    _logCells.add(
-      DataLogCellsCompanion.insert(
-        deviceName: device.name,
-        chartType: ChartType.averageValue1.index,
-        dt: dt,
-        value: device.indicationData?.measResults[1].averageValue ?? 0,
-      ),
-    );
-    _logCells.add(
-      DataLogCellsCompanion.insert(
-        deviceName: device.name,
-        chartType: ChartType.aiCurrent0.index,
-        dt: dt,
-        value: device.indicationData?.analogInputIndications[0].current ?? 0,
-      ),
-    );
-    _logCells.add(
-      DataLogCellsCompanion.insert(
-        deviceName: device.name,
-        chartType: ChartType.aoCurrent0.index,
-        dt: dt,
-        value: device.indicationData?.analogOutputIndications[0].current ?? 0,
-      ),
-    );
-    _logCells.add(
-      DataLogCellsCompanion.insert(
-        deviceName: device.name,
-        chartType: ChartType.aiCurrent1.index,
-        dt: dt,
-        value: device.indicationData?.analogInputIndications[1].current ?? 0,
-      ),
-    );
-    _logCells.add(
-      DataLogCellsCompanion.insert(
-        deviceName: device.name,
-        chartType: ChartType.aoCurrent1.index,
-        dt: dt,
-        value: device.indicationData?.analogOutputIndications[1].current ?? 0,
-      ),
-    );
-    _logCells.add(
-      DataLogCellsCompanion.insert(
-        deviceName: device.name,
-        chartType: ChartType.hv.index,
-        dt: dt,
-        value: device.indicationData?.hv ?? 0,
-      ),
-    );
-    _logCells.add(
-      DataLogCellsCompanion.insert(
-        deviceName: device.name,
-        chartType: ChartType.temp.index,
-        dt: dt,
-        value: device.indicationData?.temperature ?? 0,
-      ),
-    );
+    final data = device.indicationData;
+
+    void add(ChartType type, double? value) {
+      final v = value ?? 0;
+      // The device can report NaN (seen for the temperature). SQLite stores
+      // NaN as NULL, which fails NOT NULL on `value` and loses the whole
+      // batch; Infinity would break chart scaling. Skip such a point.
+      if (!v.isFinite) return;
+      _logCells.add(
+        DataLogCellsCompanion.insert(
+          deviceName: device.name,
+          chartType: type.index,
+          dt: dt,
+          value: v,
+        ),
+      );
+    }
+
+    add(ChartType.counter, data?.counters);
+    add(ChartType.currentValue0, data?.measResults[0].currentValue);
+    add(ChartType.averageValue0, data?.measResults[0].averageValue);
+    add(ChartType.currentValue1, data?.measResults[1].currentValue);
+    add(ChartType.averageValue1, data?.measResults[1].averageValue);
+    add(ChartType.aiCurrent0, data?.analogInputIndications[0].current);
+    add(ChartType.aoCurrent0, data?.analogOutputIndications[0].current);
+    add(ChartType.aiCurrent1, data?.analogInputIndications[1].current);
+    add(ChartType.aoCurrent1, data?.analogOutputIndications[1].current);
+    add(ChartType.hv, data?.hv);
+    add(ChartType.temp, data?.temperature);
+
     if (_logCells.length > 100) {
       // Not awaited so the poll loop is not held up by the DB; errors are
       // caught on the future (a sync try/catch would miss them).

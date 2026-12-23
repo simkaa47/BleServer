@@ -54,6 +54,11 @@ extension DataIndicationArrayExtensions on IndicationData {
         adcValue: registers.getFloat(46 + i * 6).toInt(),
       );
     }
+
+    // BLE RSSI (reg 56, int16, дБм). 127 - нет данных, 0 - прошивка без регистра
+    final rssiRaw = registers[56];
+    final rssi = rssiRaw >= 0x8000 ? rssiRaw - 0x10000 : rssiRaw;
+    bleRssi = (rssi == 127 || rssi == 0) ? null : rssi;
   }
 
   DateTime _getRtcFromRegs(List<int> registers, DateTime defaultValue) {

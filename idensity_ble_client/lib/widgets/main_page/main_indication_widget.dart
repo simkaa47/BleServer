@@ -4,15 +4,17 @@
 //  - ON/OFF is a FilledButton with primary/error colour, NOT a plain coloured Container
 //  - tiles use the rewritten IndicationItemWidget
 //  - bottom: meas results stack (one per active result)
-//  - footer: connection dot + device name in muted colour
+//  - footer: BLE RSSI (left), connection dot + device name in muted colour (right)
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:idensity_ble_client/models/connection_type.dart';
 import 'package:idensity_ble_client/models/device.dart';
 import 'package:idensity_ble_client/models/indication/indication.dart';
 import 'package:idensity_ble_client/models/providers/services_registration.dart';
 import 'package:idensity_ble_client/services/device_service.dart';
+import 'package:idensity_ble_client/theme/app_theme.dart';
 import 'package:idensity_ble_client/widgets/async_state_handlers/universal_async_handler.dart';
 import 'package:idensity_ble_client/widgets/main_page/indication_item_widget.dart';
 import 'package:idensity_ble_client/widgets/main_page/meas_result_widget.dart';
@@ -122,8 +124,8 @@ class MainIndicationWidget extends ConsumerWidget {
                         ),
                       ),
 
-                    // ─── Footer: connection status ───────────────
-                    _ConnectionFooter(device: device),
+                    // ─── Footer: BLE RSSI + connection status ────
+                    _ConnectionFooter(device: device, bleRssi: data.bleRssi),
                   ],
                 );
               },
@@ -193,44 +195,103 @@ class _MeasToggleTile extends StatelessWidget {
 
 // ─── Footer ──────────────────────────────────────────────────
 class _ConnectionFooter extends StatelessWidget {
-  const _ConnectionFooter({required this.device});
+  const _ConnectionFooter({required this.device, required this.bleRssi});
   final Device device;
+  final int? bleRssi;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Align(
-      alignment: Alignment.centerRight,
-      child: Padding(
-        padding: const EdgeInsets.only(right: 12, top: 4, bottom: 4),
-        child: StreamBuilder<bool>(
-          stream: device.connectionStream,
-          initialData: device.isConnected,
-          builder: (context, snapshot) {
-            final connected = snapshot.data ?? false;
-            final dotColor = connected ? const Color(0xFF26A269) : cs.error;
-            return Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration:
-                      BoxDecoration(color: dotColor, shape: BoxShape.circle),
+    return Padding(
+      padding: const EdgeInsets.only(left: 12, right: 12, top: 4, bottom: 4),
+      child: StreamBuilder<bool>(
+        stream: device.connectionStream,
+        initialData: device.isConnected,
+        builder: (context, snapshot) {
+          final connected = snapshot.data ?? false;
+          final dotColor = connected ? const Color(0xFF26A269) : cs.error;
+          // Прибор отдаёт RSSI своего BLE-соединения: при связи по Ethernet
+          // это был бы чужой клиент. После обрыва значение устаревшее.
+          final rssi = connected &&
+                  device.connectionSettings.connectionType ==
+                      ConnectionType.bluetooth
+              ? bleRssi
+              : null;
+          return Row(
+            children: [
+              if (rssi != null) _RssiIndicator(rssi: rssi),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                          color: dotColor, shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        device.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  device.name,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// RSSI соединения BLE, измеренный прибором: иконка уровня и значение в дБм.
+class _RssiIndicator extends StatelessWidget {
+  const _RssiIndicator({required this.rssi});
+  final int rssi;
+
+  static const _goodDbm = -70;
+  static const _fairDbm = -85;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final extras = Theme.of(context).extension<AppExtras>()!;
+    final (icon, color) = rssi >= _goodDbm
+        ? (Icons.signal_cellular_alt, extras.success)
+        : rssi >= _fairDbm
+            ? (Icons.signal_cellular_alt_2_bar, extras.warning)
+            : (Icons.signal_cellular_alt_1_bar, cs.error);
+    // Типографский минус вместо дефиса
+    final text = '${rssi < 0 ? '\u2212' : ''}${rssi.abs()} дБм';
+
+    return Tooltip(
+      message: 'Уровень сигнала BLE (RSSI), измеренный прибором',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 4),
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: cs.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
       ),
     );
   }

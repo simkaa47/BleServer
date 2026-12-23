@@ -13,6 +13,10 @@ class IndicationData {
   bool adcBoardConnectState = false;
   DateTime rtc = DateTime.now();
 
+  /// RSSI соединения BLE, дБм, как его измеряет прибор. null: нет данных
+  /// (BLE не подключён или прошивка без этого регистра).
+  int? bleRssi;
+
   final TempBoardTelemetry tempBoardTelemetry = TempBoardTelemetry();
   final HvBoardTelemetry hvBoardTelemetry = HvBoardTelemetry();
 

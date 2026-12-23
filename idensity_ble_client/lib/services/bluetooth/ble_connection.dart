@@ -87,6 +87,15 @@ class BleConnection implements Connection {
   int _statPackets = 0;
   int _statFrames = 0;
   int _statBrokenPackets = 0;
+
+  // Modbus request statistics for the current _statsPeriod
+  int _statRequests = 0;
+  int _statResponses = 0;
+  int _statTimeouts = 0;
+  int _statFailures = 0; // the write or the notification reported an error
+  int _statRespMsTotal = 0;
+  int _statRespMsMax = 0;
+
   bool _skippingChunks = false; // inside a packet whose header was lost
   DateTime _lastRxAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _nextConnectAllowed = DateTime.fromMillisecondsSinceEpoch(0);
@@ -123,12 +132,19 @@ class BleConnection implements Connection {
     _responseChunks.clear();
     final spectrumBytesBefore = _spectrumBytes;
     final completer = _readCompleter = Completer<List<int>>();
+    final stopwatch = Stopwatch()..start();
+    _statRequests++;
     try {
       await _charWrite!.write(request);
       final response = await completer.future.timeout(_responseTimeout);
       _consecutiveTimeouts = 0;
+      final ms = stopwatch.elapsedMilliseconds;
+      _statResponses++;
+      _statRespMsTotal += ms;
+      if (ms > _statRespMsMax) _statRespMsMax = ms;
       return response;
     } on TimeoutException {
+      _statTimeouts++;
       final received = _responseChunks.fold(0, (sum, c) => sum + c.length);
       final error = TimeoutException(
         'пришло $received из ${expectedRespLen ?? '?'} байт ответа '
@@ -145,6 +161,10 @@ class BleConnection implements Connection {
         );
       }
       throw error;
+    } catch (_) {
+      // The timeout above is thrown from its own handler and does not get here
+      _statFailures++;
+      rethrow;
     } finally {
       _readCompleter = null;
     }
@@ -390,6 +410,12 @@ class BleConnection implements Connection {
       '(нотификаций: $_statNotifications), пакетов целых: $_statPackets, '
       'оборванных: $_statBrokenPackets, кадров: $_statFrames',
     );
+    final avgMs = _statResponses == 0 ? 0 : _statRespMsTotal ~/ _statResponses;
+    debugPrint(
+      'Modbus по BLE за ${_statsPeriod.inSeconds} с: запросов $_statRequests, '
+      'ответов $_statResponses, таймаутов $_statTimeouts, ошибок $_statFailures, '
+      'ответ в среднем $avgMs мс, максимум $_statRespMsMax мс',
+    );
     _resetStats();
   }
 
@@ -399,6 +425,12 @@ class BleConnection implements Connection {
     _statPackets = 0;
     _statFrames = 0;
     _statBrokenPackets = 0;
+    _statRequests = 0;
+    _statResponses = 0;
+    _statTimeouts = 0;
+    _statFailures = 0;
+    _statRespMsTotal = 0;
+    _statRespMsMax = 0;
   }
 
   @override

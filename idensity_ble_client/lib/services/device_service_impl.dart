@@ -45,6 +45,13 @@ class DeviceServiceImpl implements DeviceService {
   final Map<Device, StreamSubscription<dynamic>> _spectrumSubscriptions = {};
   Timer? _logCleanupTimer;
 
+  // Polling statistics, printed for each device about this often. They show
+  // whether Modbus works at all while the spectrum streams, and whether fresh
+  // readings reach the UI.
+  static const Duration _statsPeriod = Duration(seconds: 5);
+  final Map<Device, _PollStats> _pollStats = {};
+  DateTime _statsSince = DateTime.now();
+
   final _updateController = StreamController<Device>.broadcast();
   @override
   Stream<Device> get updateStream => _updateController.stream;
@@ -118,6 +125,7 @@ class DeviceServiceImpl implements DeviceService {
     diagnosticService.unregisterDevice(device);
     await _spectrumSubscriptions.remove(device)?.cancel();
     await _connections.remove(device)?.dispose();
+    _pollStats.remove(device);
     device.dispose();
     _devicesController.add(List.from(_currentDevices));
     debugPrint(
@@ -132,6 +140,7 @@ class DeviceServiceImpl implements DeviceService {
       for (final device in devicesToUpdate) {
         final connection = _connections[device];
         if (connection == null) continue;
+        final stats = _pollStats.putIfAbsent(device, _PollStats.new);
         try {
           if (isPollingPaused) {
             // The connection is made by the first request, so with no
@@ -142,13 +151,17 @@ class DeviceServiceImpl implements DeviceService {
               connection,
             );
             device.markIndicationRead();
+            stats.indication++;
+            stats.hv = newIndicationData.hv;
+            stats.temperature = newIndicationData.temperature;
             if (_commandQueue.isEmpty) {
               device.updateIndicationData(newIndicationData);
+            } else {
+              stats.indicationHeld++;
             }
             diagnosticService.check(device, newIndicationData);
             await _log(device);
             _updateController.add(device);
-            debugPrint('Обновлены данные для ${device.name}');
           }
           if (!isPollingPaused && device.shouldReadSettings) {
             final newSettings = await modbusService.getDeviceSettings(
@@ -156,10 +169,12 @@ class DeviceServiceImpl implements DeviceService {
             );
             device.updateDeviceSettings(newSettings);
             device.markSettingsRead();
+            stats.settings++;
           }
           device.updateConnectionState(true);
           diagnosticService.updateConnectionEvent(device, true);
         } catch (e) {
+          stats.errors++;
           device.updateConnectionState(false);
           diagnosticService.updateConnectionEvent(device, false);
           debugPrint('Ошибка при получении данных устройства ${device.name}: $e');
@@ -177,13 +192,43 @@ class DeviceServiceImpl implements DeviceService {
 
       if (_commandQueue.isNotEmpty) {
         final (device, command) = _commandQueue.removeFirst();
+        final stats = _pollStats.putIfAbsent(device, _PollStats.new);
         try {
           await command();
           device.invalidateSettings();
+          stats.commands++;
         } catch (e) {
+          stats.commandErrors++;
           debugPrint('Ошибка при выполнении команды: $e');
         }
       }
+      _printPollStatsIfDue();
+    }
+  }
+
+  void _printPollStatsIfDue() {
+    final now = DateTime.now();
+    final elapsed = now.difference(_statsSince);
+    if (elapsed < _statsPeriod) return;
+    _statsSince = now;
+    String fmt(double? v) => v == null ? '—' : v.toStringAsFixed(1);
+    for (final device in _currentDevices) {
+      final s = _pollStats[device];
+      if (s == null) continue;
+      // The real period: one request can hold the loop up to a minute
+      // (a BLE connect attempt on Windows).
+      debugPrint(
+        'Опрос ${device.name} за ${elapsed.inSeconds} с: '
+        'индикация ${s.indication}'
+        '${s.indicationHeld > 0 ? ' (не показана, пока в очереди команды: ${s.indicationHeld})' : ''}, '
+        'настройки ${s.settings}, ошибок ${s.errors}, '
+        'команд ${s.commands}'
+        '${s.commandErrors > 0 ? ' (с ошибкой: ${s.commandErrors})' : ''}, '
+        'в очереди ${_commandQueue.length}'
+        '${isPollingPaused ? ', опрос на паузе' : ''}; '
+        'последние HV ${fmt(s.hv)} В, T ${fmt(s.temperature)} °C',
+      );
+      s.reset();
     }
   }
 
@@ -616,4 +661,27 @@ class DeviceServiceImpl implements DeviceService {
 
 extension _Nullsafe<T> on T {
   R let<R>(R Function(T) fn) => fn(this);
+}
+
+/// Polling counts for one device over one statistics period.
+class _PollStats {
+  int indication = 0;
+  int indicationHeld = 0; // read, but not shown: writes were queued
+  int settings = 0;
+  int errors = 0;
+  int commands = 0;
+  int commandErrors = 0;
+  double? hv; // from the last indication read, shown or not
+  double? temperature;
+
+  void reset() {
+    indication = 0;
+    indicationHeld = 0;
+    settings = 0;
+    errors = 0;
+    commands = 0;
+    commandErrors = 0;
+    hv = null;
+    temperature = null;
+  }
 }

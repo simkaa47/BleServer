@@ -20,6 +20,24 @@ extern TMeas_Proc_Data_Struct meas_proc_data_ready_strct[2];
 extern THV_Module_Telemetry_Struct hv_module_telemetry_strct;
 extern TTemp_Module_Telemetry_Struct temp_module_telemetry_strct;
 
+/*RSSI*/
+#define BLE_RSSI_NONE 127
+#define BLE_RSSI_PERIOD_MS 1000
+
+// RSSI соединения BLE, дБм: входной регистр 56, как в прошивке BDP060301. 127 - нет данных
+volatile int8_t ble_rssi = BLE_RSSI_NONE;
+static volatile bool ble_client_connected = false;
+static esp_bd_addr_t ble_client_addr;
+
+// Ответ на esp_ble_gap_read_rssi() приходит событием GAP
+static void bleGapEventHandler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
+  if (event == ESP_GAP_BLE_READ_RSSI_COMPLETE_EVT) {
+    ble_rssi = (ble_client_connected && param->read_rssi_cmpl.status == ESP_BT_STATUS_SUCCESS)
+                 ? param->read_rssi_cmpl.rssi
+                 : BLE_RSSI_NONE;
+  }
+}
+
 /*Callbacks*/
 class MyServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer *pServer) {
@@ -27,7 +45,15 @@ class MyServerCallbacks : public BLEServerCallbacks {
     Serial.println("Client connected");
   }
 
+  // Адрес клиента нужен для чтения RSSI
+  void onConnect(BLEServer *pServer, esp_ble_gatts_cb_param_t *param) {
+    memcpy(ble_client_addr, param->connect.remote_bda, sizeof(esp_bd_addr_t));
+    ble_client_connected = true;
+  }
+
   void onDisconnect(BLEServer *pServer) {
+    ble_client_connected = false;
+    ble_rssi = BLE_RSSI_NONE;
     digitalWrite(2, LOW);
     Serial.println("Client disconnected");
     BLEDevice::startAdvertising();
@@ -104,6 +130,7 @@ void setup() {
 
   //initialize device
   BLEDevice::init((String(DEVICE_NAME) + "BDP060301").c_str());
+  BLEDevice::setCustomGapHandler(bleGapEventHandler);
   //BLEDevice::setMTU(23);
 
 
@@ -147,10 +174,18 @@ void setup() {
   pAdvertising->start();
 }
 uint32_t currentMilis1 = 0;
+uint32_t rssiRequestMilis = 0;
 
 void loop() {
   delay(100);
   currentMilis1 = millis();
+  // RSSI клиента раз в секунду, как в прошивке
+  if (ble_client_connected && (currentMilis1 - rssiRequestMilis) >= BLE_RSSI_PERIOD_MS) {
+    esp_bd_addr_t addr;
+    memcpy(addr, ble_client_addr, sizeof addr);
+    rssiRequestMilis = currentMilis1;
+    esp_ble_gap_read_rssi(addr);
+  }
   meas_proc_data_ready_strct[0].counter = 23748.7 + currentMilis1 % 12 + (float(currentMilis1 % 7) / 10);
   hv_module_telemetry_strct.v_out = 900.0 + float(currentMilis1 % 13) / 10;
   temp_module_telemetry_strct.t_int = 31.4 + float(currentMilis1 % 13) / 10;

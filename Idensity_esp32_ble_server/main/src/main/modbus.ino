@@ -12,6 +12,7 @@ THV_Module_Telemetry_Struct hv_module_telemetry_strct;
 TAnalog_Module_Telemetry_Struct analog_module_telemetry_strct[4];
 TMeas_Proc_Data_Struct meas_proc_data_ready_strct[2];
 uint16_t test_value_for_ao = 0;
+extern volatile int8_t ble_rssi;
 
 const uint8_t counter_start_reg_num = 24;
 const uint8_t counter_diap_reg_cnt = 8;
@@ -1015,6 +1016,10 @@ uint16_t modBusRTUinpRegRead(uint16_t address) {
     case 52:
     case 53:
       memcpy(&result, (uint8_t *)&analog_module_telemetry_strct[2].v_rx + (reg & 1) * sizeof result, sizeof result);
+      break;
+    // RSSI соединения BLE, дБм (int16). 127 - нет данных: BLE не подключён
+    case 56:
+      result = (uint16_t)(int16_t)ble_rssi;
       break;
     default: break;
   }

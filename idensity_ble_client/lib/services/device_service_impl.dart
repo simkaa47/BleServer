@@ -611,6 +611,15 @@ class DeviceServiceImpl implements DeviceService {
   }
 
   @override
+  Future<void> resetSpectrum(Device device) async {
+    _enqueue(device, () async {
+      await _connection(device)?.let(
+        (c) => modbusService.resetSpectrum(c),
+      );
+    });
+  }
+
+  @override
   Future<void> rebootDevice(Device device) async {
     _enqueue(device, () async {
       await _connection(device)?.let(

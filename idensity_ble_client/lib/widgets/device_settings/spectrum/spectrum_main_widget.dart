@@ -41,18 +41,30 @@ class SpectrumMainWidget extends ConsumerWidget {
     ..peakSpectrumSv = s.peakSpectrumSv
     ..adcDataSendEnabled = s.adcDataSendEnabled;
 
-  Widget _chartPanel(Device? device) {
+  Widget _chartPanel(Device? device, DeviceService service) {
     return StreamBuilder(
       stream: device?.adcFrameStream,
       builder: (context, snapshot) {
         final frame = snapshot.data;
-        if (frame == null) {
+        if (device == null || frame == null) {
           return const Center(child: Text('Ожидание данных...'));
         }
-        return switch (frame.type) {
-          AdcFrameType.oscilloscope => OscilloscopeChartWidget(frame: frame),
-          _ => SpectrumChartWidget(frame: frame),
-        };
+        if (frame.type == AdcFrameType.oscilloscope) {
+          return OscilloscopeChartWidget(frame: frame);
+        }
+        return Stack(
+          children: [
+            Positioned.fill(child: SpectrumChartWidget(frame: frame)),
+            // Свободный угол под осью Y, слева от подписей оси X
+            Positioned(
+              left: 4,
+              bottom: 4,
+              child: _SpectrumResetButton(
+                onPressed: () => service.resetSpectrum(device),
+              ),
+            ),
+          ],
+        );
       },
     );
   }
@@ -89,7 +101,7 @@ class SpectrumMainWidget extends ConsumerWidget {
       ),
       body: OrientationBuilder(
         builder: (context, orientation) {
-          final chart = _chartPanel(device);
+          final chart = _chartPanel(device, service);
           final settings = _settingsPanel(device, service);
           return orientation == Orientation.portrait
               ? Column(children: [
@@ -216,6 +228,45 @@ class SpectrumMainWidget extends ConsumerWidget {
           return const Center(child: Text("Нет устройства"));
         },
       );
-    
+
+  }
+}
+
+/// Сброс накопленного спектра (holding-регистр 18). Компактная, чтобы
+/// поместиться в углу графика под подписями оси Y.
+class _SpectrumResetButton extends StatelessWidget {
+  const _SpectrumResetButton({required this.onPressed});
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.primary;
+    return Tooltip(
+      message: 'Сбросить накопленный спектр',
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.restart_alt, size: 22, color: color),
+                Text(
+                  'Сброс',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: color,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

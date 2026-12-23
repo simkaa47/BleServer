@@ -36,6 +36,7 @@ class ModbusServiceImpl implements ModbusService {
   // ADC board holding registers (BDP060301 modbusRTU.c)
   static const int _adcProcModeReg = 1;
   static const int _adcSettingsReg = 3; // 3..13: mode .. spectrum peak
+  static const int _spectrumResetReg = 18; // write-only: non-zero clears the spectrum
   static const int _adcStartStopReg = 19; // write-only: 0 stop, 1 start
   static const int _adcDataSendReg = 20;
   static const int _adcProcCountersFull = 1; // ADC_MOD_PROC_CNTRS_FULL
@@ -521,6 +522,15 @@ class ModbusServiceImpl implements ModbusService {
         startAddr: _adcStartStopReg,
       );
     }
+  }
+
+  @override
+  Future<void> resetSpectrum(Connection connection) async {
+    await _writeHoldingRegisters(
+      connection: connection,
+      registers: [1],
+      startAddr: _spectrumResetReg,
+    );
   }
 
   @override

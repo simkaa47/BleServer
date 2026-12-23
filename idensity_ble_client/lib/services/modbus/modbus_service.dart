@@ -66,5 +66,7 @@ abstract interface class ModbusService {
     Connection connection, {
     bool switchToFullSpectrum = false,
   });
+  /// Clears the accumulated spectrum (and the ADC board counters).
+  Future<void> resetSpectrum(Connection connection);
   Future<void> rebootDevice(Connection connection);
 }

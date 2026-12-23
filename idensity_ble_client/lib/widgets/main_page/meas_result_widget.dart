@@ -105,66 +105,36 @@ class MeasResultWidget extends ConsumerWidget {
                 // Averaged — primary, large
                 Expanded(
                   flex: 3,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          avg,
-                          style: TextStyle(
-                            fontSize: 44,
-                            fontWeight: FontWeight.w700,
-                            color: cs.primary,
-                            height: 1.0,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          "Усреднённое значение",
-                          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
-                        ),
-                      ),
-                    ],
+                  child: _ValueBlock(
+                    value: avg,
+                    label: "Усреднённое значение",
+                    valueStyle: TextStyle(
+                      fontSize: 44,
+                      fontWeight: FontWeight.w700,
+                      color: cs.primary,
+                      height: 1.0,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                    labelStyle:
+                        tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
                   ),
                 ),
 
                 // Instantaneous — neutral, medium
                 Expanded(
                   flex: 2,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          cur,
-                          style: TextStyle(
-                            fontSize: 28,
-                            fontWeight: FontWeight.w500,
-                            color: cs.onSurface,
-                            height: 1.0,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          "Мгновенное значение",
-                          style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
-                        ),
-                      ),
-                    ],
+                  child: _ValueBlock(
+                    value: cur,
+                    label: "Мгновенное значение",
+                    valueStyle: TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w500,
+                      color: cs.onSurface,
+                      height: 1.0,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                    labelStyle:
+                        tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
                   ),
                 ),
               ],
@@ -172,6 +142,39 @@ class MeasResultWidget extends ConsumerWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Значение с подписью под ним. Если высоты или ширины не хватает, блок
+/// уменьшается целиком, а не вылезает за карточку: высоту отдаёт
+/// [Expanded], и на низком окне она меньше, чем нужно тексту.
+class _ValueBlock extends StatelessWidget {
+  const _ValueBlock({
+    required this.value,
+    required this.label,
+    required this.valueStyle,
+    required this.labelStyle,
+  });
+
+  final String value;
+  final String label;
+  final TextStyle valueStyle;
+  final TextStyle? labelStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(value, style: valueStyle),
+          Text(label, style: labelStyle),
+        ],
+      ),
     );
   }
 }

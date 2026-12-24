@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:core';
+import 'dart:ui' show AppExitResponse;
 import 'package:flutter/material.dart';
 import 'package:idensity_ble_client/data_access/data_log_cells/data_log_cell_repository.dart';
 import 'package:idensity_ble_client/data_access/app_database.dart';
@@ -9,6 +10,7 @@ import 'package:idensity_ble_client/models/charts/chart_type.dart';
 import 'package:idensity_ble_client/models/connection.dart';
 import 'package:idensity_ble_client/models/connection_type.dart';
 import 'package:idensity_ble_client/models/device.dart';
+import 'package:idensity_ble_client/models/indication/indication.dart';
 import 'package:idensity_ble_client/models/settings/adc_board_mode.dart';
 import 'package:idensity_ble_client/models/settings/adc_board_settings.dart';
 import 'package:idensity_ble_client/models/settings/calibr_curve.dart';
@@ -44,6 +46,11 @@ class DeviceServiceImpl implements DeviceService {
   final Map<Device, Connection> _connections = {};
   final Map<Device, StreamSubscription<dynamic>> _spectrumSubscriptions = {};
   Timer? _logCleanupTimer;
+  AppLifecycleListener? _lifecycleListener;
+
+  // Start of the last indication round: every device is read once per round
+  // and the round is logged with one timestamp.
+  DateTime _lastIndicationRound = DateTime.fromMillisecondsSinceEpoch(0);
 
   // Polling statistics, printed for each device about this often. They show
   // whether Modbus works at all while the spectrum streams, and whether fresh
@@ -84,6 +91,21 @@ class DeviceServiceImpl implements DeviceService {
   Future<void> init() async {
     await _deleteOldLogs();
     _logCleanupTimer = Timer.periodic(const Duration(hours: 24), (_) => _deleteOldLogs());
+    // Buffered log rows would be lost when the app closes or Android kills it
+    // in the background: write them out first.
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: () async {
+        await _flushLog().timeout(const Duration(seconds: 3), onTimeout: () {});
+        return AppExitResponse.exit;
+      },
+      onStateChange: (state) {
+        if (state == AppLifecycleState.hidden ||
+            state == AppLifecycleState.paused ||
+            state == AppLifecycleState.detached) {
+          unawaited(_flushLog());
+        }
+      },
+    );
     final devices = await deviceRepository.getDevicesList();
     await addDevices(devices);
   }
@@ -137,6 +159,11 @@ class DeviceServiceImpl implements DeviceService {
     debugPrint('Начало опроса устройств...');
     while (_currentDevices.isNotEmpty) {
       final devicesToUpdate = List<Device>.from(_currentDevices);
+      final now = DateTime.now();
+      final indicationRound = !isPollingPaused &&
+          now.difference(_lastIndicationRound) >= Device.indicationPollInterval;
+      if (indicationRound) _lastIndicationRound = now;
+      final readings = <(Device, IndicationData)>[];
       for (final device in devicesToUpdate) {
         final connection = _connections[device];
         if (connection == null) continue;
@@ -146,11 +173,10 @@ class DeviceServiceImpl implements DeviceService {
             // The connection is made by the first request, so with no
             // requests it has to be kept up here.
             await connection.ensureConnected();
-          } else if (device.shouldReadIndication) {
+          } else if (indicationRound) {
             final newIndicationData = await modbusService.getIndicationData(
               connection,
             );
-            device.markIndicationRead();
             stats.indication++;
             stats.hv = newIndicationData.hv;
             stats.temperature = newIndicationData.temperature;
@@ -160,7 +186,9 @@ class DeviceServiceImpl implements DeviceService {
               stats.indicationHeld++;
             }
             diagnosticService.check(device, newIndicationData);
-            await _log(device);
+            // The data just read, not device.indicationData: that one is
+            // left as it was while writes are queued.
+            readings.add((device, newIndicationData));
             _updateController.add(device);
           }
           if (!isPollingPaused && device.shouldReadSettings) {
@@ -180,6 +208,7 @@ class DeviceServiceImpl implements DeviceService {
           debugPrint('Ошибка при получении данных устройства ${device.name}: $e');
         }
       }
+      _logRound(readings);
 
       if (devicesToUpdate.isEmpty) {
         await Future.delayed(const Duration(seconds: 1));
@@ -232,51 +261,61 @@ class DeviceServiceImpl implements DeviceService {
     }
   }
 
-  Future<void> _log(Device device) async {
+  /// Buffers the readings of one indication round, all with one timestamp:
+  /// the moment the round ended. A device whose read failed has no rows.
+  void _logRound(List<(Device, IndicationData)> readings) {
+    if (readings.isEmpty) return;
     final dt = DateTime.now();
-    final data = device.indicationData;
 
-    void add(ChartType type, double? value) {
-      final v = value ?? 0;
-      // The device can report NaN (seen for the temperature). SQLite stores
-      // NaN as NULL, which fails NOT NULL on `value` and loses the whole
-      // batch; Infinity would break chart scaling. Skip such a point.
-      if (!v.isFinite) return;
-      _logCells.add(
-        DataLogCellsCompanion.insert(
-          deviceName: device.name,
-          chartType: type.index,
-          dt: dt,
-          value: v,
-        ),
-      );
+    for (final (device, data) in readings) {
+      void add(ChartType type, double value) {
+        // The device can report NaN (seen for the temperature). SQLite stores
+        // NaN as NULL, which fails NOT NULL on `value` and loses the whole
+        // batch; Infinity would break chart scaling. Skip such a point.
+        if (!value.isFinite) return;
+        _logCells.add(
+          DataLogCellsCompanion.insert(
+            deviceName: device.name,
+            chartType: type.index,
+            dt: dt,
+            value: value,
+          ),
+        );
+      }
+
+      add(ChartType.counter, data.counters);
+      add(ChartType.currentValue0, data.measResults[0].currentValue);
+      add(ChartType.averageValue0, data.measResults[0].averageValue);
+      add(ChartType.currentValue1, data.measResults[1].currentValue);
+      add(ChartType.averageValue1, data.measResults[1].averageValue);
+      add(ChartType.aiCurrent0, data.analogInputIndications[0].current);
+      add(ChartType.aoCurrent0, data.analogOutputIndications[0].current);
+      add(ChartType.aiCurrent1, data.analogInputIndications[1].current);
+      add(ChartType.aoCurrent1, data.analogOutputIndications[1].current);
+      add(ChartType.hv, data.hv);
+      add(ChartType.temp, data.temperature);
     }
 
-    add(ChartType.counter, data?.counters);
-    add(ChartType.currentValue0, data?.measResults[0].currentValue);
-    add(ChartType.averageValue0, data?.measResults[0].averageValue);
-    add(ChartType.currentValue1, data?.measResults[1].currentValue);
-    add(ChartType.averageValue1, data?.measResults[1].averageValue);
-    add(ChartType.aiCurrent0, data?.analogInputIndications[0].current);
-    add(ChartType.aoCurrent0, data?.analogOutputIndications[0].current);
-    add(ChartType.aiCurrent1, data?.analogInputIndications[1].current);
-    add(ChartType.aoCurrent1, data?.analogOutputIndications[1].current);
-    add(ChartType.hv, data?.hv);
-    add(ChartType.temp, data?.temperature);
+    // Not awaited so the poll loop is not held up by the DB
+    if (_logCells.length > 100) unawaited(_flushLog());
+  }
 
-    if (_logCells.length > 100) {
-      // Not awaited so the poll loop is not held up by the DB; errors are
-      // caught on the future (a sync try/catch would miss them).
-      final batch = List.of(_logCells);
-      _logCells.clear();
-      logCellRepository.insertBatch(batch).catchError((Object e) {
-        debugPrint('Проблема с записью в БД логов измерения: $e');
-      });
+  /// Writes the buffered log rows to the DB. Errors are logged, not thrown.
+  Future<void> _flushLog() async {
+    if (_logCells.isEmpty) return;
+    final batch = List.of(_logCells);
+    _logCells.clear();
+    try {
+      await logCellRepository.insertBatch(batch);
+    } catch (e) {
+      debugPrint('Проблема с записью в БД логов измерения: $e');
     }
   }
 
   @override
   void dispose() {
+    _lifecycleListener?.dispose();
+    unawaited(_flushLog());
     _logCleanupTimer?.cancel();
     _updateController.close();
     _devicesController.close();

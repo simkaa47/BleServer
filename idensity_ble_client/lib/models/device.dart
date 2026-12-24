@@ -10,6 +10,9 @@ import 'package:rxdart/rxdart.dart';
 
 class Device {
   static const settingsPollInterval = Duration(seconds: 5);
+
+  /// Period of indication rounds: each round reads every device once and is
+  /// logged with one timestamp (see DeviceServiceImpl.askDevices).
   static const indicationPollInterval = Duration(milliseconds: 500);
   static const measProcCnt = 2;
 
@@ -44,7 +47,6 @@ class Device {
   List<int>? oscillogramma;
 
   DateTime _lastSettingsReadTime = DateTime.fromMillisecondsSinceEpoch(0);
-  DateTime _lastIndicationReadTime = DateTime.fromMillisecondsSinceEpoch(0);
 
   /// Returns true when enough time has passed since the last settings read.
   bool get shouldReadSettings =>
@@ -56,12 +58,6 @@ class Device {
   /// Call after writing any setting — forces a re-read on the next poll cycle.
   void invalidateSettings() =>
       _lastSettingsReadTime = DateTime.fromMillisecondsSinceEpoch(0);
-
-  bool get shouldReadIndication =>
-      DateTime.now().difference(_lastIndicationReadTime) >=
-      indicationPollInterval;
-
-  void markIndicationRead() => _lastIndicationReadTime = DateTime.now();
 
   final _indicationDataController = BehaviorSubject<IndicationData>();
   Stream<IndicationData> get dataStream => _indicationDataController.stream;

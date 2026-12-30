@@ -117,7 +117,14 @@ class _CommunicationTabState extends ConsumerState {
             action: SnackBarAction(
               label: "Отменить",
               onPressed: () async {
-                await deviceService.addDevices([device]);
+                // The streams of a removed device are closed: put it back as
+                // a new object.
+                await deviceService.addDevices([
+                  Device()
+                    ..id = device.id
+                    ..name = device.name
+                    ..connectionSettings = device.connectionSettings,
+                ]);
               },
             ),
           ),

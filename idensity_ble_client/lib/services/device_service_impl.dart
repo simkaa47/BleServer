@@ -72,6 +72,8 @@ class DeviceServiceImpl implements DeviceService {
   @override
   List<Device> get devices => List.unmodifiable(_currentDevices);
 
+  bool _isPolling = false;
+
   final BehaviorSubject<bool> _pollingPaused = BehaviorSubject.seeded(false);
 
   @override
@@ -129,9 +131,7 @@ class DeviceServiceImpl implements DeviceService {
         _connections[newDevice] = connection;
         _spectrumSubscriptions[newDevice] = connection.spectrumStream
             .listen((frame) => newDevice.updateAdcFrame(frame));
-        if (_currentDevices.length == 1) {
-          askDevices();
-        }
+        unawaited(askDevices());
         debugPrint(
           'Устройство добавлено: ${newDevice.name}. Текущих устройств: ${_currentDevices.length}',
         );
@@ -143,11 +143,16 @@ class DeviceServiceImpl implements DeviceService {
   @override
   Future<void> removeDevice(Device device) async {
     await deviceRepository.delete(device);
+    // The poll loop may be waiting for an answer from this device: take the
+    // device away from it (see _isRemoved) before anything is closed.
     _currentDevices.remove(device);
-    diagnosticService.unregisterDevice(device);
-    await _spectrumSubscriptions.remove(device)?.cancel();
-    await _connections.remove(device)?.dispose();
+    _commandQueue.removeWhere((command) => command.$1 == device);
+    final connection = _connections.remove(device);
+    final spectrumSubscription = _spectrumSubscriptions.remove(device);
     _pollStats.remove(device);
+    diagnosticService.unregisterDevice(device);
+    await spectrumSubscription?.cancel();
+    await connection?.dispose();
     device.dispose();
     _devicesController.add(List.from(_currentDevices));
     debugPrint(
@@ -155,79 +160,101 @@ class DeviceServiceImpl implements DeviceService {
     );
   }
 
+  /// Polls the devices until none is left. Only one loop runs at a time: a
+  /// device added right after the last one was removed is taken over by the loop
+  /// that is still waiting for the removed one.
   Future<void> askDevices() async {
+    if (_isPolling) return;
+    _isPolling = true;
     debugPrint('Начало опроса устройств...');
-    while (_currentDevices.isNotEmpty) {
-      final devicesToUpdate = List<Device>.from(_currentDevices);
-      final now = DateTime.now();
-      final indicationRound = !isPollingPaused &&
-          now.difference(_lastIndicationRound) >= Device.indicationPollInterval;
-      if (indicationRound) _lastIndicationRound = now;
-      final readings = <(Device, IndicationData)>[];
-      for (final device in devicesToUpdate) {
-        await _runQueuedCommands();
-        final connection = _connections[device];
-        if (connection == null) continue;
-        final stats = _pollStats.putIfAbsent(device, _PollStats.new);
-        try {
-          if (isPollingPaused) {
-            // The connection is made by the first request, so with no
-            // requests it has to be kept up here.
-            await connection.ensureConnected();
-          } else if (indicationRound) {
-            final newIndicationData = await modbusService.getIndicationData(
-              connection,
-            );
-            stats.indication++;
-            stats.hv = newIndicationData.hv;
-            stats.temperature = newIndicationData.temperature;
-            if (_commandQueue.isEmpty) {
-              device.updateIndicationData(newIndicationData);
-            } else {
-              stats.indicationHeld++;
-            }
-            diagnosticService.check(device, newIndicationData);
-            // The data just read, not device.indicationData: that one is
-            // left as it was while writes are queued.
-            readings.add((device, newIndicationData));
-            _updateController.add(device);
-          }
-          if (!isPollingPaused && device.shouldReadSettings) {
-            // With the spectrum streaming this read takes seconds. A write
-            // must not wait for it, and settings read before the write would
-            // bring the old value back to the screen.
-            final newSettings = await modbusService.getDeviceSettings(
-              connection,
-              shouldStop: () => _commandQueue.isNotEmpty,
-            );
-            if (newSettings != null && _commandQueue.isEmpty) {
-              device.updateDeviceSettings(newSettings);
-              device.markSettingsRead();
-              stats.settings++;
-            }
-          }
-          device.updateConnectionState(true);
-          diagnosticService.updateConnectionEvent(device, true);
-        } catch (e) {
-          stats.errors++;
-          device.updateConnectionState(false);
-          diagnosticService.updateConnectionEvent(device, false);
-          debugPrint('Ошибка при получении данных устройства ${device.name}: $e');
-        }
+    try {
+      while (_currentDevices.isNotEmpty) {
+        await _pollDevices();
       }
-      _logRound(readings);
-
-      if (devicesToUpdate.isEmpty) {
-        await Future.delayed(const Duration(seconds: 1));
-      } else if (isPollingPaused) {
-        // Only the link is checked: no need to ask the platform 20 times a second
-        await Future.delayed(const Duration(milliseconds: 500));
-      } else {
-        await Future.delayed(const Duration(milliseconds: 50));
-      }
-
-      _printPollStatsIfDue();
+    } finally {
+      _isPolling = false;
     }
+  }
+
+  /// Whether the device was removed while the poll loop was waiting for it. Its
+  /// streams are closed then, and adding to them throws.
+  bool _isRemoved(Device device) => !_connections.containsKey(device);
+
+  /// One pass of the poll loop.
+  Future<void> _pollDevices() async {
+    final devicesToUpdate = List<Device>.from(_currentDevices);
+    final now = DateTime.now();
+    final indicationRound = !isPollingPaused &&
+        now.difference(_lastIndicationRound) >= Device.indicationPollInterval;
+    if (indicationRound) _lastIndicationRound = now;
+    final readings = <(Device, IndicationData)>[];
+    for (final device in devicesToUpdate) {
+      await _runQueuedCommands();
+      final connection = _connections[device];
+      if (connection == null) continue;
+      final stats = _pollStats.putIfAbsent(device, _PollStats.new);
+      try {
+        if (isPollingPaused) {
+          // The connection is made by the first request, so with no
+          // requests it has to be kept up here.
+          await connection.ensureConnected();
+        } else if (indicationRound) {
+          final newIndicationData = await modbusService.getIndicationData(
+            connection,
+          );
+          if (_isRemoved(device)) continue;
+          stats.indication++;
+          stats.hv = newIndicationData.hv;
+          stats.temperature = newIndicationData.temperature;
+          if (_commandQueue.isEmpty) {
+            device.updateIndicationData(newIndicationData);
+          } else {
+            stats.indicationHeld++;
+          }
+          diagnosticService.check(device, newIndicationData);
+          // The data just read, not device.indicationData: that one is
+          // left as it was while writes are queued.
+          readings.add((device, newIndicationData));
+          _updateController.add(device);
+        }
+        if (!isPollingPaused && device.shouldReadSettings) {
+          // With the spectrum streaming this read takes seconds. A write
+          // must not wait for it, and settings read before the write would
+          // bring the old value back to the screen.
+          final newSettings = await modbusService.getDeviceSettings(
+            connection,
+            shouldStop: () => _commandQueue.isNotEmpty || _isRemoved(device),
+          );
+          if (_isRemoved(device)) continue;
+          if (newSettings != null && _commandQueue.isEmpty) {
+            device.updateDeviceSettings(newSettings);
+            device.markSettingsRead();
+            stats.settings++;
+          }
+        }
+        if (_isRemoved(device)) continue;
+        device.updateConnectionState(true);
+        diagnosticService.updateConnectionEvent(device, true);
+      } catch (e) {
+        if (_isRemoved(device)) continue;
+        stats.errors++;
+        device.updateConnectionState(false);
+        diagnosticService.updateConnectionEvent(device, false);
+        debugPrint('Ошибка при получении данных устройства ${device.name}: $e');
+      }
+    }
+    _logRound(readings);
+
+    if (devicesToUpdate.isEmpty) {
+      await Future.delayed(const Duration(seconds: 1));
+    } else if (isPollingPaused) {
+      // Only the link is checked: no need to ask the platform 20 times a second
+      await Future.delayed(const Duration(milliseconds: 500));
+    } else {
+      await Future.delayed(const Duration(milliseconds: 50));
+    }
+
+    _printPollStatsIfDue();
   }
 
   /// Runs the queued writes, all of them: they go ahead of polling.

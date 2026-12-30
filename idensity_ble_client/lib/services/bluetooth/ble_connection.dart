@@ -99,6 +99,7 @@ class BleConnection implements Connection {
   bool _skippingChunks = false; // inside a packet whose header was lost
   DateTime _lastRxAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _nextConnectAllowed = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _disposed = false;
 
   final _spectrumController = StreamController<AdcFrame>.broadcast();
 
@@ -117,6 +118,7 @@ class BleConnection implements Connection {
 
   @override
   Future<void> ensureConnected() async {
+    _throwIfDisposed();
     final state = await _bleDevice.connectionState;
     if (state != BleConnectionState.connected || _charWrite == null || _charRead == null) {
       await _connectAndSubscribe();
@@ -201,6 +203,7 @@ class BleConnection implements Connection {
   Future<void> _connectAndSubscribe() async {
     final wait = _nextConnectAllowed.difference(DateTime.now());
     if (wait > Duration.zero) await Future.delayed(wait);
+    _throwIfDisposed();
 
     await _clearSubscriptions();
     try {
@@ -209,13 +212,22 @@ class BleConnection implements Connection {
       if (await _bleDevice.connectionState != BleConnectionState.connected) {
         await UniversalBle.connect(_bleDevice.deviceId, timeout: _connectTimeout);
       }
+      _throwIfDisposed();
       await _subscribe();
+      _throwIfDisposed();
     } catch (e) {
       // Includes our service missing after an AccessDenied: only a fresh
       // connection brings it back.
       await _dropLink('подключение не удалось: $e');
       rethrow;
     }
+  }
+
+  /// The device may be removed while a request or a connect attempt is under
+  /// way. It must not go on to connect again: nobody would close that link, and
+  /// the device would stay busy for other clients.
+  void _throwIfDisposed() {
+    if (_disposed) throw StateError('соединение закрыто: устройство удалено');
   }
 
   /// Tears the link down and holds off the next connect for [_reconnectDelay].
@@ -435,6 +447,7 @@ class BleConnection implements Connection {
 
   @override
   Future<void> dispose() async {
+    _disposed = true;
     _statsTimer?.cancel();
     try {
       await _charRead?.unsubscribe();

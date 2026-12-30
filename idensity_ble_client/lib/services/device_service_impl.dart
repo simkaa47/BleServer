@@ -165,6 +165,7 @@ class DeviceServiceImpl implements DeviceService {
       if (indicationRound) _lastIndicationRound = now;
       final readings = <(Device, IndicationData)>[];
       for (final device in devicesToUpdate) {
+        await _runQueuedCommands();
         final connection = _connections[device];
         if (connection == null) continue;
         final stats = _pollStats.putIfAbsent(device, _PollStats.new);
@@ -192,12 +193,18 @@ class DeviceServiceImpl implements DeviceService {
             _updateController.add(device);
           }
           if (!isPollingPaused && device.shouldReadSettings) {
+            // With the spectrum streaming this read takes seconds. A write
+            // must not wait for it, and settings read before the write would
+            // bring the old value back to the screen.
             final newSettings = await modbusService.getDeviceSettings(
               connection,
+              shouldStop: () => _commandQueue.isNotEmpty,
             );
-            device.updateDeviceSettings(newSettings);
-            device.markSettingsRead();
-            stats.settings++;
+            if (newSettings != null && _commandQueue.isEmpty) {
+              device.updateDeviceSettings(newSettings);
+              device.markSettingsRead();
+              stats.settings++;
+            }
           }
           device.updateConnectionState(true);
           diagnosticService.updateConnectionEvent(device, true);
@@ -219,19 +226,31 @@ class DeviceServiceImpl implements DeviceService {
         await Future.delayed(const Duration(milliseconds: 50));
       }
 
-      if (_commandQueue.isNotEmpty) {
-        final (device, command) = _commandQueue.removeFirst();
-        final stats = _pollStats.putIfAbsent(device, _PollStats.new);
-        try {
-          await command();
-          device.invalidateSettings();
-          stats.commands++;
-        } catch (e) {
-          stats.commandErrors++;
-          debugPrint('Ошибка при выполнении команды: $e');
-        }
-      }
       _printPollStatsIfDue();
+    }
+  }
+
+  /// Runs the queued writes, all of them: they go ahead of polling.
+  Future<void> _runQueuedCommands() async {
+    while (_commandQueue.isNotEmpty) {
+      final (device, command) = _commandQueue.removeFirst();
+      final stats = _pollStats.putIfAbsent(device, _PollStats.new);
+      try {
+        await command();
+        stats.commands++;
+        device.invalidateSettings();
+        // Show the confirmed value now: reading all settings back takes
+        // seconds while the spectrum streams.
+        final connection = _connections[device];
+        if (connection == null) continue;
+        final settings = modbusService.settingsAfterWrites(connection);
+        if (settings != null) device.updateDeviceSettings(settings);
+      } catch (e) {
+        stats.commandErrors++;
+        debugPrint('Ошибка при выполнении команды: $e');
+        // The link may be down: let polling go on, the rest runs next time
+        return;
+      }
     }
   }
 

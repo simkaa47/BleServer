@@ -14,7 +14,17 @@ import 'package:idensity_ble_client/models/settings/tcp_settings.dart';
 
 abstract interface class ModbusService {
   Future<IndicationData> getIndicationData(Connection connection);
-  Future<DeviceSettings> getDeviceSettings(Connection connection);
+
+  /// Reads all settings. [shouldStop] is checked before every request: once it
+  /// returns true, the read is dropped and the result is null.
+  Future<DeviceSettings?> getDeviceSettings(
+    Connection connection, {
+    bool Function()? shouldStop,
+  });
+
+  /// The settings last read, with everything written since then applied (only
+  /// writes the device has confirmed). Null until the first complete read.
+  DeviceSettings? settingsAfterWrites(Connection connection);
 
   // Device type
   Future<void> writeDeviceType(int value, Connection connection);

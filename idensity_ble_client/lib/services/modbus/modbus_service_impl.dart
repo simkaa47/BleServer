@@ -41,6 +41,10 @@ class ModbusServiceImpl implements ModbusService {
   static const int _adcDataSendReg = 20;
   static const int _adcProcCountersFull = 1; // ADC_MOD_PROC_CNTRS_FULL
 
+  // Holding registers from the last complete settings read of each connection,
+  // updated by every confirmed write (see settingsAfterWrites).
+  final Expando<List<int>> _settingsRegisters = Expando();
+
   // ---------------------------------------------------------------------------
   // Read operations
   // ---------------------------------------------------------------------------
@@ -63,20 +67,33 @@ class ModbusServiceImpl implements ModbusService {
   }
 
   @override
-  Future<DeviceSettings> getDeviceSettings(Connection connection) async {
+  Future<DeviceSettings?> getDeviceSettings(
+    Connection connection, {
+    bool Function()? shouldStop,
+  }) async {
     if (connection.connectionType != ConnectionType.bluetooth) {
       throw Exception(
         'Modbus service: ethernet interface is not implemented yet',
       );
     }
     final buffer = List.filled(1000, 0);
-    await _readHoldingRegisters(
+    final complete = await _readHoldingRegisters(
       connection: connection,
       buffer: buffer,
       startAddr: 0,
       count: _settingsRegisterCount,
+      shouldStop: shouldStop,
     );
+    if (!complete) return null;
+    _settingsRegisters[connection] = buffer;
     return DeviceSettings()..updateDataFromModbus(buffer);
+  }
+
+  @override
+  DeviceSettings? settingsAfterWrites(Connection connection) {
+    final registers = _settingsRegisters[connection];
+    if (registers == null) return null;
+    return DeviceSettings()..updateDataFromModbus(registers);
   }
 
   // ---------------------------------------------------------------------------
@@ -613,30 +630,34 @@ class ModbusServiceImpl implements ModbusService {
     );
   }
 
-  Future<void> _readHoldingRegisters({
+  Future<bool> _readHoldingRegisters({
     required Connection connection,
     required List<int> buffer,
     required int startAddr,
     required int count,
     int unitId = 1,
-  }) async {
-    await _readRegistersChunked(
+    bool Function()? shouldStop,
+  }) {
+    return _readRegistersChunked(
       connection: connection,
       buffer: buffer,
       command: ModbusReadCommands.readHoldingRegisters,
       startAddr: startAddr,
       count: count,
       unitId: unitId,
+      shouldStop: shouldStop,
     );
   }
 
-  Future<void> _readRegistersChunked({
+  /// Returns false if [shouldStop] cut the read short.
+  Future<bool> _readRegistersChunked({
     required Connection connection,
     required List<int> buffer,
     required ModbusReadCommands command,
     required int startAddr,
     required int count,
     int unitId = 1,
+    bool Function()? shouldStop,
   }) async {
     // A Modbus RTU response carries no address and no transaction id, so a
     // response that comes after its request timed out can be taken for the
@@ -647,6 +668,7 @@ class ModbusServiceImpl implements ModbusService {
     var remaining = count;
     var size = _maxChunkSize;
     while (remaining > 0) {
+      if (shouldStop?.call() ?? false) return false;
       final chunkSize = min(size, remaining);
       await _readRegisters(
         connection: connection,
@@ -660,6 +682,7 @@ class ModbusServiceImpl implements ModbusService {
       remaining -= chunkSize;
       if (size > 1) size--;
     }
+    return true;
   }
 
   Future<void> _readRegisters({
@@ -728,6 +751,12 @@ class ModbusServiceImpl implements ModbusService {
     if (response[1] != 16) throw Exception('Write error for modbusId=$unitId');
     if (!modbusCrcValid(response, 0, response.length)) {
       throw Exception('CRC error in response');
+    }
+
+    final settings = _settingsRegisters[connection];
+    if (settings == null) return;
+    for (var i = 0; i < count; i++) {
+      settings[startAddr + i] = registers[i] & 0xFFFF;
     }
   }
 
